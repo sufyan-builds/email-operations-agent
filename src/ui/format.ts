@@ -68,6 +68,39 @@ export function formatReport(r: PipelineReport): string {
     return out.join('\n');
   }
 
+  if (r.intelligence) {
+    const intel = r.intelligence;
+    out.push('0. AI INTELLIGENCE  (recommendations only; policy gate remains authoritative)');
+    if (intel.status === 'ok' || intel.status === 'needs_review') {
+      const { result } = intel;
+      out.push(
+        line(
+          'Provider:',
+          `${sanitizeTerminalText(result.metadata.providerName)} [${result.metadata.mode.toUpperCase()}] (${sanitizeTerminalText(result.metadata.model)})`,
+        ),
+      );
+      out.push(line('AI Category:', `${result.category}  |  Intent: ${result.intent}`));
+      out.push(line('AI Priority:', `${result.priority.toUpperCase()} — ${sanitizeTerminalText(result.priorityReason)}`));
+      out.push(line('AI Summary:', sanitizeTerminalText(result.summary)));
+      out.push(line('Next action:', `${result.suggestedNextAction}  (confidence ${result.confidence.toFixed(2)}, tier: ${intel.confidenceTier})`));
+      if (intel.reviewRequired) {
+        out.push(line('Human review:', `REQUIRED — ${sanitizeTerminalText(intel.reviewReasons.join(' | '))}`));
+      }
+      if (result.uncertainty.missingContext.length > 0) {
+        out.push(line('Missing info:', result.uncertainty.missingContext.map(sanitizeTerminalText).join(' | ')));
+      }
+      if (result.suggestedResponse) {
+        out.push(line('Draft hint:', `Generated (requiresHumanReview=${result.suggestedResponse.requiresHumanReview})`));
+      }
+    } else if (intel.status === 'rejected_security') {
+      out.push(line('Status:', `[REJECTED_SECURITY]  matches=${sanitizeTerminalText(intel.matches.join(', '))}`));
+    } else if (intel.status === 'rejected_invalid') {
+      out.push(line('Status:', `[REJECTED_INVALID]  ${sanitizeTerminalText(intel.error)}`));
+    } else {
+      out.push(line('Status:', `[FAILED${intel.timedOut ? '_TIMEOUT' : ''}]  ${sanitizeTerminalText(intel.error)}`));
+    }
+  }
+
   out.push('1. CLASSIFICATION');
   if (r.triage) {
     out.push(line('Category:', `${r.triage.category}  (confidence ${r.triage.confidence})`));

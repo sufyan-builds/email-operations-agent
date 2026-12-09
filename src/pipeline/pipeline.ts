@@ -14,6 +14,15 @@ import { ActionExecutor } from '../execution/action-executor';
 import { AGENT_NAME, EmailOpsAgent, PlannerLLM, buildInstruction } from '../agent/email-ops-agent';
 import { ApprovalProvider, askForApproval } from '../approval/approval';
 import {
+  EmailIntelligenceService,
+  mapIntelligenceToTriageRecommendation,
+} from '../ai/intelligence-service';
+import type {
+  EmailIntelligenceConfig,
+  EmailIntelligenceOutcome,
+  EmailIntelligenceProvider,
+} from '../ai/types';
+import {
   computeContentHash,
   computeIdempotencyKey,
   maskEmailAddress,
@@ -62,6 +71,8 @@ export interface PipelineReport {
   approval: ApprovalStatus;
   approvalNote: string;
   execution: ExecutionResult;
+  /** Present when an AI intelligence provider was configured for the pipeline. */
+  intelligence?: EmailIntelligenceOutcome;
   /** Present when idempotency skipped a duplicate or already-handled event. */
   duplicate?: DuplicateSkipInfo;
 }
@@ -79,6 +90,12 @@ export interface PipelineOptions {
   executor?: ActionExecutor;
   /** Optional durable persistence store; defaults to an in-memory SQLite store. */
   store?: MailOpsStore;
+  /** Optional AI intelligence service (or supply `aiProvider` + `aiConfig`). */
+  intelligence?: EmailIntelligenceService;
+  /** Convenience option: provider-independent AI intelligence backend (e.g., MockEmailIntelligenceProvider). */
+  aiProvider?: EmailIntelligenceProvider;
+  /** Optional configuration overrides when constructing the AI service from `aiProvider`. */
+  aiConfig?: Partial<EmailIntelligenceConfig>;
   /**
    * Approval timeout in ms (default 120000). Invalid values fall back to the
    * default; values above MAX_APPROVAL_TIMEOUT_MS are capped to it.
@@ -126,6 +143,7 @@ export function parseApprovalEvent(
 export class EmailOperationsPipeline {
   readonly executor: ActionExecutor;
   readonly store: MailOpsStore;
+  readonly intelligence?: EmailIntelligenceService;
   private readonly ownsStore: boolean;
   private readonly triage: TriageEngine;
   private readonly approval: ApprovalProvider;
@@ -143,6 +161,9 @@ export class EmailOperationsPipeline {
     this.triage = opts.triage ?? new RuleBasedTriage();
     this.approval = opts.approval;
     this.executor = opts.executor ?? new ActionExecutor();
+    this.intelligence =
+      opts.intelligence ??
+      (opts.aiProvider ? new EmailIntelligenceService(opts.aiProvider, opts.aiConfig) : undefined);
     if (opts.store) {
       this.store = opts.store;
       this.ownsStore = false;
@@ -386,13 +407,221 @@ export class EmailOperationsPipeline {
 
     const attempt = claim.record.attemptCount;
 
-    // 1) Triage (untrusted output)
+    // 1) Triage / AI Intelligence (untrusted recommendation only)
     let raw: unknown;
     let triageError: string | undefined;
-    try {
-      raw = await this.triage.triage(email);
-    } catch (e) {
-      triageError = `triage engine threw: ${(e as Error).message}`;
+    let intelligenceOutcome: EmailIntelligenceOutcome | undefined;
+
+    if (this.intelligence) {
+      // Record AI analysis start BEFORE invoking provider (fail-closed on audit failure).
+      try {
+        this.store.appendAuditEvent({
+          idempotencyKey,
+          runId,
+          emailId: email.id,
+          attempt,
+          eventType: 'ai_analysis_started',
+          outcome: 'started',
+          details: {
+            providerName: this.intelligence.provider.name,
+            mode: this.intelligence.provider.mode,
+          },
+        });
+      } catch (e) {
+        const msg = redactSensitiveText(e instanceof Error ? e.message : String(e), 200);
+        this.tryMarkFailed(idempotencyKey, runId, email, attempt, `Audit write failed before AI analysis: ${msg}`, {
+          approvalStatus: 'not_requested',
+        });
+        return {
+          email,
+          runId,
+          idempotencyKey,
+          attempt,
+          triage: null,
+          proposedAction: null,
+          policy: {
+            verdict: 'block',
+            action: null,
+            reasons: [`Persistence audit write failed before AI analysis (${msg}); failing safe.`],
+          },
+          finalAction: null,
+          approval: 'not_requested',
+          approvalNote: 'Aborted before AI analysis: persistence audit write failed.',
+          execution: {
+            status: 'failed',
+            simulated: true,
+            detail: `Persistence failed safely before AI analysis: ${msg}`,
+          },
+        };
+      }
+
+      intelligenceOutcome = await this.intelligence.analyze(email, runId);
+
+      // Record AI outcome & review/suggestion audit events (fail-closed on audit failure; never stores body/draft).
+      try {
+        if (intelligenceOutcome.status === 'rejected_security') {
+          this.store.appendAuditEvent({
+            idempotencyKey,
+            runId,
+            emailId: email.id,
+            attempt,
+            eventType: 'ai_analysis_rejected',
+            outcome: 'rejected_security',
+            details: {
+              matches: intelligenceOutcome.matches,
+              reasons: intelligenceOutcome.reviewReasons,
+            },
+          });
+          this.store.appendAuditEvent({
+            idempotencyKey,
+            runId,
+            emailId: email.id,
+            attempt,
+            eventType: 'ai_review_required',
+            outcome: 'review_required',
+            details: { reasons: intelligenceOutcome.reviewReasons },
+          });
+          triageError = intelligenceOutcome.reviewReasons.join(' ');
+        } else if (intelligenceOutcome.status === 'rejected_invalid') {
+          this.store.appendAuditEvent({
+            idempotencyKey,
+            runId,
+            emailId: email.id,
+            attempt,
+            eventType: 'ai_analysis_rejected',
+            outcome: 'rejected_invalid',
+            details: {
+              providerName: intelligenceOutcome.providerName,
+              processingTimeMs: intelligenceOutcome.processingTimeMs,
+              error: intelligenceOutcome.error,
+            },
+          });
+          this.store.appendAuditEvent({
+            idempotencyKey,
+            runId,
+            emailId: email.id,
+            attempt,
+            eventType: 'ai_review_required',
+            outcome: 'review_required',
+            details: { reasons: intelligenceOutcome.reviewReasons },
+          });
+          triageError = `AI output rejected: ${intelligenceOutcome.error}`;
+        } else if (intelligenceOutcome.status === 'failed') {
+          this.store.appendAuditEvent({
+            idempotencyKey,
+            runId,
+            emailId: email.id,
+            attempt,
+            eventType: 'ai_analysis_failed',
+            outcome: intelligenceOutcome.timedOut ? 'timeout' : 'error',
+            details: {
+              providerName: intelligenceOutcome.providerName,
+              processingTimeMs: intelligenceOutcome.processingTimeMs,
+              timedOut: intelligenceOutcome.timedOut,
+              error: intelligenceOutcome.error,
+            },
+          });
+          this.store.appendAuditEvent({
+            idempotencyKey,
+            runId,
+            emailId: email.id,
+            attempt,
+            eventType: 'ai_review_required',
+            outcome: 'review_required',
+            details: { reasons: intelligenceOutcome.reviewReasons },
+          });
+          triageError = `AI provider failed: ${intelligenceOutcome.error}`;
+        } else {
+          const { result, confidenceTier, reviewRequired, reviewReasons } = intelligenceOutcome;
+          this.store.appendAuditEvent({
+            idempotencyKey,
+            runId,
+            emailId: email.id,
+            attempt,
+            eventType: 'ai_analysis_completed',
+            outcome: intelligenceOutcome.status,
+            details: {
+              providerName: result.metadata.providerName,
+              model: result.metadata.model,
+              mode: result.metadata.mode,
+              processingTimeMs: result.metadata.processingTimeMs,
+              category: result.category,
+              priority: result.priority,
+              intent: result.intent,
+              suggestedNextAction: result.suggestedNextAction,
+              confidence: result.confidence,
+              confidenceTier,
+              isUncertain: result.uncertainty.isUncertain,
+            },
+          });
+          if (reviewRequired) {
+            this.store.appendAuditEvent({
+              idempotencyKey,
+              runId,
+              emailId: email.id,
+              attempt,
+              eventType: 'ai_review_required',
+              outcome: 'review_required',
+              details: {
+                confidence: result.confidence,
+                confidenceTier,
+                reasons: reviewReasons,
+                missingContextCount: result.uncertainty.missingContext.length,
+              },
+            });
+          }
+          if (result.suggestedResponse) {
+            // Log recommendation metadata only — never store the suggested draft body in SQLite.
+            this.store.appendAuditEvent({
+              idempotencyKey,
+              runId,
+              emailId: email.id,
+              attempt,
+              eventType: 'ai_suggestion_generated',
+              outcome: 'draft_recommendation',
+              details: {
+                suggestedNextAction: result.suggestedNextAction,
+                requiresHumanReview: result.suggestedResponse.requiresHumanReview,
+                missingInformationCount: result.suggestedResponse.missingInformation.length,
+              },
+            });
+          }
+          raw = mapIntelligenceToTriageRecommendation(email, intelligenceOutcome);
+        }
+      } catch (e) {
+        const msg = redactSensitiveText(e instanceof Error ? e.message : String(e), 200);
+        this.tryMarkFailed(idempotencyKey, runId, email, attempt, `Audit write failed after AI analysis: ${msg}`, {
+          approvalStatus: 'not_requested',
+        });
+        return {
+          email,
+          runId,
+          idempotencyKey,
+          attempt,
+          triage: null,
+          proposedAction: null,
+          policy: {
+            verdict: 'block',
+            action: null,
+            reasons: [`Persistence audit write failed after AI analysis (${msg}); failing safe.`],
+          },
+          finalAction: null,
+          approval: 'not_requested',
+          approvalNote: 'Aborted after AI analysis: persistence audit write failed.',
+          execution: {
+            status: 'failed',
+            simulated: true,
+            detail: `Persistence failed safely after AI analysis: ${msg}`,
+          },
+          intelligence: intelligenceOutcome,
+        };
+      }
+    } else {
+      try {
+        raw = await this.triage.triage(email);
+      } catch (e) {
+        triageError = `triage engine threw: ${(e as Error).message}`;
+      }
     }
 
     // 2) Validate before anything else sees it
@@ -429,6 +658,7 @@ export class EmailOperationsPipeline {
       policy,
       fallbackPolicy,
       finalAction: effective.verdict === 'block' ? null : effective.action,
+      ...(intelligenceOutcome ? { intelligence: intelligenceOutcome } : {}),
     };
 
     // Record policy audit events BEFORE any execution or approval occurs (fail-closed).

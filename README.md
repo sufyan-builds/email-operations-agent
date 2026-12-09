@@ -29,8 +29,9 @@ This project demonstrates a secure operational pattern:
 - **Prompt Injection Mitigation:** Raw email text is never passed into the agent's prompt, and an independent **heuristic** scanner flags known injection patterns. This is best-effort detection, **not a complete security boundary**.
 - **HazelJS Agent OS Integration:** Utilizes `@Agent`, `@Tool({ requiresApproval })`, `AgentRuntime`, a custom `LLMProvider`, and HazelJS runtime approval events.
 - **HazelJS Autonomous Application Runtime (AAR) Demo:** Includes a side-by-side demonstration using `@Autonomous`, `@Observe`, `@Capability`, `AutonomousRuntime`, `mode: 'approval-required'`, `simulation: true` hard safety barrier, and inspectable run history/timelines (`npm run demo:autonomous`).
+- **Provider-Independent AI Email Intelligence (Offline Mock):** Vendor-neutral `EmailIntelligenceProvider` abstraction with deterministic `MockEmailIntelligenceProvider`, strict Zod v4 structured output validation, configurable confidence/review thresholds, and full SQLite AI audit tracking (`npm run demo:ai`). **Real external LLM integration has not yet been implemented or tested.**
 - **Durable Local Persistence, Idempotency & Audit Trail:** Persists email-processing records and an append-only audit log in local SQLite via Node.js's built-in `node:sqlite` (zero extra dependencies), enforces database-level uniqueness per idempotency key, recovers interrupted runs on startup, and redacts sensitive data before storage.
-- **Comprehensive Automated Testing:** 162 automated unit and end-to-end integration tests (7 files) covering all critical safety, persistence, idempotency, recovery, and audit scenarios.
+- **Comprehensive Automated Testing:** 201 automated unit and end-to-end integration tests (8 files) covering all critical safety, persistence, idempotency, recovery, audit, and AI intelligence scenarios.
 
 ---
 
@@ -64,7 +65,8 @@ flowchart TD
 | **Human Approval** | [`src/approval/approval.ts`](src/approval/approval.ts) | Interactive CLI provider (a person answers) and static provider (fixed answer for demos and tests), with fail-safe defaults |
 | **HazelJS Agent** | [`src/agent/email-ops-agent.ts`](src/agent/email-ops-agent.ts) | HazelJS `@Agent` definition, `@Tool` methods, and deterministic `PlannerLLM` |
 | **Action Executor** | [`src/execution/action-executor.ts`](src/execution/action-executor.ts) | Ledger-backed simulated execution; rejects unauthorized or unapproved operations |
-| **Workflow Pipeline** | [`src/pipeline/pipeline.ts`](src/pipeline/pipeline.ts) | Connects idempotency claims, triage, policy, approval, audit logging, and HazelJS runtime event handling |
+| **Workflow Pipeline** | [`src/pipeline/pipeline.ts`](src/pipeline/pipeline.ts) | Connects idempotency claims, optional AI intelligence, triage, policy, approval, audit logging, and HazelJS runtime event handling |
+| **AI Intelligence Layer** | [`src/ai/types.ts`](src/ai/types.ts), [`src/ai/schema.ts`](src/ai/schema.ts), [`src/ai/mock-provider.ts`](src/ai/mock-provider.ts), [`src/ai/intelligence-service.ts`](src/ai/intelligence-service.ts), [`src/ai/demo-ai.ts`](src/ai/demo-ai.ts) | Provider-independent `EmailIntelligenceProvider` interface, strict Zod validation, deterministic offline mock provider, confidence/review handling, and AI demo |
 | **Persistence & Audit** | [`src/persistence/types.ts`](src/persistence/types.ts), [`src/persistence/redact.ts`](src/persistence/redact.ts), [`src/persistence/sqlite-store.ts`](src/persistence/sqlite-store.ts) | Built-in `node:sqlite` durable execution records, atomic `UNIQUE(idempotency_key)` deduplication, crash recovery, append-only audit log, and redaction |
 | **Autonomous Runtime (AAR)** | [`src/autonomous/email-autonomous.ts`](src/autonomous/email-autonomous.ts), [`src/autonomous/demo-autonomous.ts`](src/autonomous/demo-autonomous.ts) | Governed `@Autonomous` service with `@Observe`, `@Capability`, `AutonomousRuntime` (`simulation: true`), and run timelines |
 | **CLI & Formatting** | [`src/index.ts`](src/index.ts), [`src/ui/format.ts`](src/ui/format.ts) | Interactive menu (with history, audit log, and explicit retry), demo modes, and sanitized console reporting |
@@ -123,10 +125,46 @@ The primary `EmailOperationsPipeline` uses `SqliteMailOpsStore` ([`src/persisten
 
 ### Audit Trail & Redaction
 
-- **Recorded events:** `processing_started`, `retry_started`, `duplicate_detected`, `policy_decision_produced`, `processing_blocked`, `approval_required`, `approval_approved`, `approval_rejected`, `approval_failed`, `execution_attempted`, `execution_completed`, `execution_failed`, and `recovery_performed`.
+- **Recorded events:** `processing_started`, `retry_started`, `duplicate_detected`, `ai_analysis_started`, `ai_analysis_completed`, `ai_analysis_failed`, `ai_analysis_rejected`, `ai_review_required`, `ai_suggestion_generated`, `policy_decision_produced`, `processing_blocked`, `approval_required`, `approval_approved`, `approval_rejected`, `approval_failed`, `execution_attempted`, `execution_completed`, `execution_failed`, and `recovery_performed`.
 - **Append-only interface:** `MailOpsStore` exposes only `appendAuditEvent` and read queries (`listAuditEvents`); no update or delete methods exist on the application interface.
 - **Sensitive-data protection:** Raw email bodies and draft replies are **never** stored in SQLite (only a SHA-256 `content_hash` is saved for traceability). Sender addresses are masked (`p***@example.com`), control/escape sequences are stripped, and secret patterns (API keys, Bearer/Basic auth headers, passwords, refresh/access tokens, private key blocks) are redacted before persistence.
 - **Honest limitation:** This is a single-node local SQLite audit log intended for operational traceability and debugging — it is **not** a cryptographically tamper-proof compliance system (anyone with OS filesystem access can edit or delete the local SQLite file).
+
+---
+
+## AI Email Intelligence Architecture (Offline Mock)
+
+> **Status Notice:** Real external LLM connectivity and API credentials have **not** been implemented or tested yet. Phase 3 ships a complete provider-independent architecture running 100% offline with a deterministic mock provider.
+
+### Provider Abstraction & Separation of Concerns
+
+- **`EmailIntelligenceProvider`** ([`src/ai/types.ts`](src/ai/types.ts)): Vendor-independent contract (`analyzeEmail(request, { signal }) => Promise<unknown>`). The pipeline never imports a vendor SDK; any future live LLM provider only needs to implement this interface.
+- **`EmailIntelligenceRequest`** ([`src/ai/schema.ts`](src/ai/schema.ts)): Explicitly separates trusted `systemInstructions` from the `untrustedEmail` payload (with body truncation at `maxBodyChars`, default `4000`).
+- **Mock Provider (`MockEmailIntelligenceProvider`)** ([`src/ai/mock-provider.ts`](src/ai/mock-provider.ts)): Zero randomness, 100% reproducible offline classifications across representative scenarios (work updates, urgent customer complaints, meeting requests, sales inquiries, finance/invoices, marketing/spam, automated notifications, personal emails, prompt injections, and ambiguous emails), plus constructor-configured fault modes (`returnMalformed`, `simulateError`, `simulateDelayMs`) for testing.
+
+### Supported Taxonomies & Structured Validation
+
+- **Categories (`AI_EMAIL_CATEGORIES`):** `work`, `personal`, `finance`, `sales`, `customer_support`, `marketing`, `notifications`, `other`.
+- **Priorities (`AI_PRIORITIES`):** `critical`, `high`, `normal`, `low` (each paired with a concise `priorityReason`; priority never grants action permission).
+- **Intents (`AI_INTENTS`):** `information_request`, `meeting_request`, `complaint`, `follow_up`, `sales_inquiry`, `payment_invoice`, `general_update`, `other`.
+- **Suggested Next Actions (`AI_SUGGESTED_ACTIONS`):** `reply_needed`, `review_required`, `follow_up_later`, `no_response_required`, `escalate_human` (recommendations only).
+- **Draft Response Suggestions:** Structured `suggestedResponse` objects always enforce `requiresHumanReview: true`, explicitly list `missingInformation`, avoid inventing commitments/prices/dates, and are never sent automatically.
+- **Strict Runtime Validation (`EmailIntelligenceOutputSchema`):** Every provider response is treated as untrusted `unknown` and validated with Zod v4 `.strict()`. Unsupported categories/priorities, out-of-range confidence scores, missing fields, `requiresHumanReview: false`, or injected extra keys (e.g., `autoApprove: true`, `executeTool`) are rejected immediately (`ai_analysis_rejected`) and fail safe to `flag_for_review`.
+
+### Confidence, Human Review & Security Boundaries
+
+- **Configurable thresholds:** `reviewConfidenceThreshold` (default `0.60`, via `AI_REVIEW_CONFIDENCE_THRESHOLD`) and `highConfidenceThreshold` (default `0.75`, via `AI_HIGH_CONFIDENCE_THRESHOLD`). Results below `reviewConfidenceThreshold` or flagged `uncertainty.isUncertain` return `needs_review`, emit `ai_review_required`, and route to `flag_for_review`. Confidence is an uncertainty indicator, never proof of correctness or execution permission.
+- **Timeouts & failures:** `EmailIntelligenceService` enforces an `AbortController` timeout (`AI_TIMEOUT_MS`, default `5000` ms) and catches provider exceptions, emitting `ai_analysis_failed` + `ai_review_required` and failing safe to `flag_for_review`.
+- **Defense in depth against prompt injection:** By default (`skipOnSuspiciousInjection: true`), `scanForInjection(subject, body, from)` rejects suspicious emails before invoking the provider (`ai_analysis_rejected`). Even if disabled or bypassed by a novel injection, AI output can only propose a `TriageResult` recommendation — it cannot invoke HazelJS `@Tool` methods directly and cannot override the deterministic policy gate, human approval, or `ActionExecutor` authorization ledger.
+- **Audit privacy:** AI audit events log provider metadata, category/priority/intent, confidence, and recommendation metadata only — raw email bodies and suggested draft bodies are never stored in SQLite.
+
+### Future Real-Provider Integration Requirements
+
+When connecting a real LLM API in a later phase, the provider implementation will need to:
+1. Implement `EmailIntelligenceProvider` in a dedicated adapter without changing pipeline, policy, approval, or SQLite modules.
+2. Bind `request.systemInstructions` strictly to the LLM's system role and pass `request.untrustedEmail` as clearly delimited user data.
+3. Request structured JSON matching `EmailIntelligenceOutputSchema` and report `mode: 'live'`.
+4. Load API credentials strictly from environment variables (never committed or logged) and re-calibrate `reviewConfidenceThreshold` / `highConfidenceThreshold` against live model outputs.
 
 ---
 
@@ -147,7 +185,7 @@ The primary `EmailOperationsPipeline` uses `SqliteMailOpsStore` ([`src/persisten
 ### Prerequisites
 - Node.js (`^22.13.0 || ^24.0.0 || >=26.0.0`, required by locked `vitest@5.0.5` and unflagged `node:sqlite`) and npm installed.
 - No database server, Redis instance, or external API keys required (local SQLite uses Node.js's built-in `node:sqlite`).
-- **Environment configuration:** none required today. The app runs fully offline and does not connect to Gmail, Outlook, or any email provider. Optionally set `MAILOPS_DB_PATH` (or pass `--db <path>`) to customize the local SQLite file; see [`.env.example`](.env.example).
+- **Environment configuration:** none required today. The app runs fully offline and does not connect to any external LLM API, Gmail, or other email provider. Optional local settings (`MAILOPS_DB_PATH`, `MAILOPS_AI_PROVIDER=mock|off`, `AI_TIMEOUT_MS`, `AI_REVIEW_CONFIDENCE_THRESHOLD`, `AI_HIGH_CONFIDENCE_THRESHOLD`) and CLI flags (`--db <path>`, `--ai`, `--no-ai`) are documented in [`.env.example`](.env.example).
 
 ### Installation
 
@@ -168,11 +206,12 @@ npm ci
 
 | Command | Purpose |
 |---|---|
-| `npm start` | Launch the **interactive CLI** menu with human-in-the-loop approvals, durable SQLite history, audit viewer, and explicit retry |
+| `npm start` | Launch the **interactive CLI** menu with human-in-the-loop approvals, offline mock AI intelligence, durable SQLite history, audit viewer, and explicit retry |
 | `npm run demo` | Run all 8 sample emails in non-interactive demo mode (static provider answers **APPROVE** automatically; no human review) |
 | `npm run demo:reject` | Run all 8 sample emails in non-interactive demo mode (static provider answers **REJECT** automatically; no human review) |
+| `npm run demo:ai` | Run all Phase 3 **AI Email Intelligence** mock scenarios (normal work, urgent complaint, meeting, marketing, injection, ambiguous, malformed output, and timeout) offline with SQLite audit output |
 | `npm run demo:autonomous` | Run the **HazelJS Autonomous Application Runtime (AAR)** demo (approval, rejection, policy-gate block, and run history/timeline) |
-| `npm test` | Execute the automated test suite (162 tests across 7 files) |
+| `npm test` | Execute the automated test suite (201 tests across 8 files) |
 | `npm run typecheck` | Perform strict TypeScript type checking (`tsc --noEmit`) |
 | `npm run build` | Compile the TypeScript project to JavaScript in the `dist/` folder |
 
@@ -187,7 +226,7 @@ npm ci
 When running `npm start`, you are greeted with the interactive menu:
 
 ```text
-Email Operations Agent  (all actions are SIMULATED | DB: .data\mailops.sqlite)
+Email Operations Agent  (all actions are SIMULATED | AI: mock-offline | DB: .data\mailops.sqlite)
   1. [inquiry-1] Question about your premium plan pricing
   2. [complaint-urgent-1] URGENT: Order #48213 arrived damaged - unacceptable
   3. [meeting-1] Meeting request: product demo next Tuesday
@@ -317,6 +356,7 @@ The automated test suite (`npm test`) verifies all challenge requirements:
 | **+** | Approval timeout bounds, approval-event parsing / preview action, policy-vs-`@Tool` approval consistency | [`tests/approval-hardening.test.ts`](tests/approval-hardening.test.ts) |
 | **+** | HazelJS Autonomous Application Runtime (AAR): `@Autonomous`, `@Observe`, `@Capability`, `approval-required`, `simulation: true` barrier, approval/rejection paths, policy-gate routing, and run history/timeline | [`tests/autonomous.test.ts`](tests/autonomous.test.ts) |
 | **+** | Durable SQLite persistence across restarts, database-level idempotency & concurrent duplicates, failure/retry & crash recovery, structured audit timelines, sensitive-data redaction, and fail-safe persistence errors | [`tests/persistence.test.ts`](tests/persistence.test.ts) |
+| **+** | Provider-independent AI Email Intelligence: deterministic mock scenarios, strict Zod output validation, timeout/failure handling, configurable confidence & review tiers, prompt-injection & compromised-provider isolation, redaction, and SQLite AI audit events | [`tests/ai-intelligence.test.ts`](tests/ai-intelligence.test.ts) |
 
 ---
 
@@ -349,7 +389,7 @@ The automated test suite (`npm test`) verifies all challenge requirements:
 
 ## Known Limitations & Future Improvements
 
-- **Rule-Based Classifier Baseline:** The default classifier uses heuristic keyword scoring rather than a live LLM to remain completely offline and predictable. A production implementation can substitute an LLM-backed classifier by implementing the `TriageEngine` interface.
+- **Offline Mock AI Provider (No Live LLM Yet):** Both `RuleBasedTriage` and `MockEmailIntelligenceProvider` are deterministic offline implementations. Real external LLM connectivity has not yet been implemented or tested; confidence thresholds (`0.60` / `0.75`) are sensible mock defaults that must be calibrated when connecting a real model.
 - **Heuristic Injection Scanning:** The injection scanner detects known jailbreak and role-hijack patterns. Because heuristic patterns can be bypassed by creative phrasing, the system relies on the policy gate and human approval as primary safeguards.
 - **Local Single-Node Persistence:** Durable execution records and audit logs for `EmailOperationsPipeline` are persisted locally in SQLite (`.data/mailops.sqlite`). In-flight approval prompts (`ActionExecutor` authorization ledger) and the standalone AAR demo (`MemoryAutonomousRunStore`) remain in-memory, and local SQLite is not a distributed or cryptographically tamper-proof audit store.
 - **No Real Mailbox Connections:** By design, this project does not connect to Microsoft Graph or Gmail APIs. Real integrations should only be connected with OAuth token scoping and strict rate limits.

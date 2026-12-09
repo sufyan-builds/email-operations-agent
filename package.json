@@ -28,6 +28,7 @@
     "start": "tsx src/index.ts",
     "demo": "tsx src/index.ts --approve",
     "demo:reject": "tsx src/index.ts --reject",
+    "demo:ai": "tsx src/ai/demo-ai.ts",
     "demo:autonomous": "tsx src/autonomous/demo-autonomous.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
