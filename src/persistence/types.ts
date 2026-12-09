@@ -102,6 +102,13 @@ export type AuditEventType =
   | 'processing_started'
   | 'retry_started'
   | 'duplicate_detected'
+  | 'gmail_sync_started'
+  | 'gmail_page_fetched'
+  | 'gmail_message_normalized'
+  | 'gmail_message_skipped'
+  | 'gmail_provider_retry'
+  | 'gmail_provider_error'
+  | 'gmail_sync_completed'
   | 'ai_analysis_started'
   | 'ai_analysis_completed'
   | 'ai_analysis_failed'
@@ -123,7 +130,8 @@ export interface AuditEvent {
   id: number;
   eventId: string;
   timestamp: string;
-  idempotencyKey: string;
+  /** Message idempotency key (null for mailbox-level or provider-level audit events). */
+  idempotencyKey: string | null;
   runId: string;
   emailId: string;
   attempt: number;
@@ -134,7 +142,8 @@ export interface AuditEvent {
 }
 
 export interface AppendAuditEventInput {
-  idempotencyKey: string;
+  /** Message idempotency key, or null for mailbox/sync-level events without a processing record. */
+  idempotencyKey: string | null;
   runId: string;
   emailId: string;
   attempt: number;

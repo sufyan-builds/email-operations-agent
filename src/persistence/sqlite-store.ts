@@ -71,7 +71,7 @@ CREATE TABLE IF NOT EXISTS audit_events (
   id                INTEGER PRIMARY KEY AUTOINCREMENT,
   event_id          TEXT NOT NULL UNIQUE,
   timestamp         TEXT NOT NULL,
-  idempotency_key   TEXT NOT NULL,
+  idempotency_key   TEXT,
   run_id            TEXT NOT NULL,
   email_id          TEXT NOT NULL,
   attempt           INTEGER NOT NULL CHECK (attempt >= 1),
@@ -129,7 +129,7 @@ function rowToAuditEvent(row: SqlRow): AuditEvent {
     id: Number(row.id),
     eventId: String(row.event_id),
     timestamp: String(row.timestamp),
-    idempotencyKey: String(row.idempotency_key),
+    idempotencyKey: row.idempotency_key === null || row.idempotency_key === undefined ? null : String(row.idempotency_key),
     runId: String(row.run_id),
     emailId: String(row.email_id),
     attempt: Number(row.attempt),
@@ -196,10 +196,59 @@ export class SqliteMailOpsStore implements MailOpsStore {
         this.db.exec('PRAGMA synchronous = NORMAL;');
       }
       this.db.exec(SCHEMA_SQL);
+      this.migrateAuditEventsNullableKeyIfNeeded();
     } catch (e) {
       this.db.close();
       this.closed = true;
       throw e;
+    }
+  }
+
+  /**
+   * Seamlessly upgrades earlier Phase 2/3 SQLite files where `audit_events.idempotency_key`
+   * had a NOT NULL constraint so mailbox-level audit events can be recorded without losing rows.
+   */
+  private migrateAuditEventsNullableKeyIfNeeded(): void {
+    const cols = this.db.prepare('PRAGMA table_info(audit_events)').all();
+    const keyCol = cols.find((c) => String(c.name) === 'idempotency_key');
+    if (!keyCol || Number(keyCol.notnull) !== 1) return;
+
+    this.db.exec('PRAGMA foreign_keys = OFF;');
+    this.db.exec('BEGIN IMMEDIATE;');
+    try {
+      this.db.exec(`
+        CREATE TABLE audit_events_v2 (
+          id                INTEGER PRIMARY KEY AUTOINCREMENT,
+          event_id          TEXT NOT NULL UNIQUE,
+          timestamp         TEXT NOT NULL,
+          idempotency_key   TEXT,
+          run_id            TEXT NOT NULL,
+          email_id          TEXT NOT NULL,
+          attempt           INTEGER NOT NULL CHECK (attempt >= 1),
+          event_type        TEXT NOT NULL,
+          outcome           TEXT,
+          details_json      TEXT NOT NULL,
+          FOREIGN KEY (idempotency_key) REFERENCES processing_records(idempotency_key)
+        );
+        INSERT INTO audit_events_v2
+          (id, event_id, timestamp, idempotency_key, run_id, email_id, attempt, event_type, outcome, details_json)
+        SELECT id, event_id, timestamp, idempotency_key, run_id, email_id, attempt, event_type, outcome, details_json
+          FROM audit_events;
+        DROP TABLE audit_events;
+        ALTER TABLE audit_events_v2 RENAME TO audit_events;
+        CREATE INDEX IF NOT EXISTS idx_audit_events_key_id ON audit_events (idempotency_key, id ASC);
+        CREATE INDEX IF NOT EXISTS idx_audit_events_run_id ON audit_events (run_id, id ASC);
+      `);
+      this.db.exec('COMMIT;');
+    } catch (e) {
+      try {
+        this.db.exec('ROLLBACK;');
+      } catch {
+        /* ignore rollback failure */
+      }
+      throw e;
+    } finally {
+      this.db.exec('PRAGMA foreign_keys = ON;');
     }
   }
 

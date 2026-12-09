@@ -165,7 +165,7 @@ export function formatAuditEvents(events: AuditEvent[]): string {
     const outcome = ev.outcome ? ` (${sanitizeTerminalText(ev.outcome)})` : '';
     out.push(
       `  #${String(ev.id).padEnd(4)} ${ev.timestamp} | ${ev.eventType}${outcome} | ` +
-        `key=${sanitizeTerminalText(ev.idempotencyKey)} | run=${sanitizeTerminalText(ev.runId)}`,
+        `key=${sanitizeTerminalText(ev.idempotencyKey ?? '(mailbox)')} | run=${sanitizeTerminalText(ev.runId)}`,
     );
   }
   return out.join('\n');

@@ -29,9 +29,10 @@ This project demonstrates a secure operational pattern:
 - **Prompt Injection Mitigation:** Raw email text is never passed into the agent's prompt, and an independent **heuristic** scanner flags known injection patterns. This is best-effort detection, **not a complete security boundary**.
 - **HazelJS Agent OS Integration:** Utilizes `@Agent`, `@Tool({ requiresApproval })`, `AgentRuntime`, a custom `LLMProvider`, and HazelJS runtime approval events.
 - **HazelJS Autonomous Application Runtime (AAR) Demo:** Includes a side-by-side demonstration using `@Autonomous`, `@Observe`, `@Capability`, `AutonomousRuntime`, `mode: 'approval-required'`, `simulation: true` hard safety barrier, and inspectable run history/timelines (`npm run demo:autonomous`).
+- **Read-Only Gmail Integration Architecture (Offline Mock):** Strictly read-only `GmailMailboxProvider` abstraction, deterministic `MockGmailProvider`, HTML/base64url/attachment-metadata normalizer, loop-safe pagination, bounded transient-error retries, unconfigured least-privilege OAuth interfaces, and full AI + SQLite pipeline integration (`npm run demo:gmail`). **Real Gmail connectivity has not yet been implemented or tested.**
 - **Provider-Independent AI Email Intelligence (Offline Mock):** Vendor-neutral `EmailIntelligenceProvider` abstraction with deterministic `MockEmailIntelligenceProvider`, strict Zod v4 structured output validation, configurable confidence/review thresholds, and full SQLite AI audit tracking (`npm run demo:ai`). **Real external LLM integration has not yet been implemented or tested.**
 - **Durable Local Persistence, Idempotency & Audit Trail:** Persists email-processing records and an append-only audit log in local SQLite via Node.js's built-in `node:sqlite` (zero extra dependencies), enforces database-level uniqueness per idempotency key, recovers interrupted runs on startup, and redacts sensitive data before storage.
-- **Comprehensive Automated Testing:** 201 automated unit and end-to-end integration tests (8 files) covering all critical safety, persistence, idempotency, recovery, audit, and AI intelligence scenarios.
+- **Comprehensive Automated Testing:** 219 automated unit and end-to-end integration tests (9 files) covering all critical safety, persistence, idempotency, recovery, audit, AI intelligence, and read-only Gmail architecture scenarios.
 
 ---
 
@@ -67,6 +68,7 @@ flowchart TD
 | **Action Executor** | [`src/execution/action-executor.ts`](src/execution/action-executor.ts) | Ledger-backed simulated execution; rejects unauthorized or unapproved operations |
 | **Workflow Pipeline** | [`src/pipeline/pipeline.ts`](src/pipeline/pipeline.ts) | Connects idempotency claims, optional AI intelligence, triage, policy, approval, audit logging, and HazelJS runtime event handling |
 | **AI Intelligence Layer** | [`src/ai/types.ts`](src/ai/types.ts), [`src/ai/schema.ts`](src/ai/schema.ts), [`src/ai/mock-provider.ts`](src/ai/mock-provider.ts), [`src/ai/intelligence-service.ts`](src/ai/intelligence-service.ts), [`src/ai/demo-ai.ts`](src/ai/demo-ai.ts) | Provider-independent `EmailIntelligenceProvider` interface, strict Zod validation, deterministic offline mock provider, confidence/review handling, and AI demo |
+| **Gmail Architecture (Read-Only)** | [`src/gmail/types.ts`](src/gmail/types.ts), [`src/gmail/errors.ts`](src/gmail/errors.ts), [`src/gmail/oauth.ts`](src/gmail/oauth.ts), [`src/gmail/normalizer.ts`](src/gmail/normalizer.ts), [`src/gmail/fixtures.ts`](src/gmail/fixtures.ts), [`src/gmail/mock-provider.ts`](src/gmail/mock-provider.ts), [`src/gmail/mailbox-service.ts`](src/gmail/mailbox-service.ts), [`src/gmail/demo-gmail.ts`](src/gmail/demo-gmail.ts) | Read-only `GmailMailboxProvider` interface, unconfigured future OAuth contract, strict Zod normalizer, deterministic mock provider, paginated sync with bounded retries, and offline Gmail demo |
 | **Persistence & Audit** | [`src/persistence/types.ts`](src/persistence/types.ts), [`src/persistence/redact.ts`](src/persistence/redact.ts), [`src/persistence/sqlite-store.ts`](src/persistence/sqlite-store.ts) | Built-in `node:sqlite` durable execution records, atomic `UNIQUE(idempotency_key)` deduplication, crash recovery, append-only audit log, and redaction |
 | **Autonomous Runtime (AAR)** | [`src/autonomous/email-autonomous.ts`](src/autonomous/email-autonomous.ts), [`src/autonomous/demo-autonomous.ts`](src/autonomous/demo-autonomous.ts) | Governed `@Autonomous` service with `@Observe`, `@Capability`, `AutonomousRuntime` (`simulation: true`), and run timelines |
 | **CLI & Formatting** | [`src/index.ts`](src/index.ts), [`src/ui/format.ts`](src/ui/format.ts) | Interactive menu (with history, audit log, and explicit retry), demo modes, and sanitized console reporting |
@@ -125,7 +127,7 @@ The primary `EmailOperationsPipeline` uses `SqliteMailOpsStore` ([`src/persisten
 
 ### Audit Trail & Redaction
 
-- **Recorded events:** `processing_started`, `retry_started`, `duplicate_detected`, `ai_analysis_started`, `ai_analysis_completed`, `ai_analysis_failed`, `ai_analysis_rejected`, `ai_review_required`, `ai_suggestion_generated`, `policy_decision_produced`, `processing_blocked`, `approval_required`, `approval_approved`, `approval_rejected`, `approval_failed`, `execution_attempted`, `execution_completed`, `execution_failed`, and `recovery_performed`.
+- **Recorded events:** `processing_started`, `retry_started`, `duplicate_detected`, `gmail_sync_started`, `gmail_page_fetched`, `gmail_message_normalized`, `gmail_message_skipped`, `gmail_provider_retry`, `gmail_provider_error`, `gmail_sync_completed`, `ai_analysis_started`, `ai_analysis_completed`, `ai_analysis_failed`, `ai_analysis_rejected`, `ai_review_required`, `ai_suggestion_generated`, `policy_decision_produced`, `processing_blocked`, `approval_required`, `approval_approved`, `approval_rejected`, `approval_failed`, `execution_attempted`, `execution_completed`, `execution_failed`, and `recovery_performed`.
 - **Append-only interface:** `MailOpsStore` exposes only `appendAuditEvent` and read queries (`listAuditEvents`); no update or delete methods exist on the application interface.
 - **Sensitive-data protection:** Raw email bodies and draft replies are **never** stored in SQLite (only a SHA-256 `content_hash` is saved for traceability). Sender addresses are masked (`p***@example.com`), control/escape sequences are stripped, and secret patterns (API keys, Bearer/Basic auth headers, passwords, refresh/access tokens, private key blocks) are redacted before persistence.
 - **Honest limitation:** This is a single-node local SQLite audit log intended for operational traceability and debugging — it is **not** a cryptographically tamper-proof compliance system (anyone with OS filesystem access can edit or delete the local SQLite file).
@@ -165,6 +167,50 @@ When connecting a real LLM API in a later phase, the provider implementation wil
 2. Bind `request.systemInstructions` strictly to the LLM's system role and pass `request.untrustedEmail` as clearly delimited user data.
 3. Request structured JSON matching `EmailIntelligenceOutputSchema` and report `mode: 'live'`.
 4. Load API credentials strictly from environment variables (never committed or logged) and re-calibrate `reviewConfidenceThreshold` / `highConfidenceThreshold` against live model outputs.
+
+---
+
+## Read-Only Gmail Integration Architecture (Offline Mock)
+
+> **Status Notice:** Real Gmail connectivity, Google Cloud setup, and live OAuth authorization have **not** been implemented or tested yet. Phase 4 builds and verifies the complete read-only integration architecture offline using deterministic fixtures and zero extra dependencies.
+
+### Provider Abstraction & Mock Provider
+
+- **Strictly read-only interface (`GmailMailboxProvider`)** ([`src/gmail/types.ts`](src/gmail/types.ts)): Exposes only `getMailboxMetadata`, `listMessages`, `getMessage`, and `getThread` (all returning `Promise<unknown>` for strict Zod validation). No send, draft, delete, archive, label-modification, or mark-read operations exist on the interface.
+- **Deterministic Mock Provider (`MockGmailProvider`)** ([`src/gmail/mock-provider.ts`](src/gmail/mock-provider.ts), [`src/gmail/fixtures.ts`](src/gmail/fixtures.ts)): Uses 10 fixed, reproducible Gmail API v1-shaped messages covering work threads (multiple messages sharing a `threadId`), personal messages, urgent HTML complaints, base64url meeting requests, invoices with attachment metadata, marketing emails, automated notifications, sales inquiries, and prompt-injection attempts — plus constructor-configured fault injection (empty inbox, auth/permission errors, rate limits, 503 outages, timeouts, malformed payloads, missing messages, cross-page duplicates, and infinite pagination loops).
+
+### Email Normalization
+
+- **`normalizeGmailMessage` (`NormalizedGmailMessage extends Email`)** ([`src/gmail/normalizer.ts`](src/gmail/normalizer.ts)):
+  - Preserves stable Gmail message `id` strictly separate from conversation `threadId` so SQLite idempotency deduplicates per message (never collapsing distinct messages in the same thread).
+  - Prefers `text/plain` parts, decodes Gmail `base64url` bodies, and converts `text/html` parts to plain text while stripping `<script>`, `<style>`, comments, and HTML markup (never retaining raw HTML).
+  - Captures **attachment metadata only** (`filename`, `mimeType`, `size`, `attachmentId`) and never downloads attachment contents.
+  - Bounds body length (`maxBodyChars`, default `4000`), allows only safe operational headers (stripping `Authorization`, `Cookie`, etc.), and handles missing fields or invalid timestamps safely with structured warnings.
+
+### Pagination, Synchronization, Errors & Retries
+
+- **`GmailMailboxService`** ([`src/gmail/mailbox-service.ts`](src/gmail/mailbox-service.ts)):
+  - Paginates via opaque `pageToken` cursors bounded by `maxPages` and `maxMessages`, detects repeating cursors to abort infinite pagination loops (`PAGINATION_ERROR`), skips within-sync duplicate refs, and feeds each normalized message directly into the single existing `EmailOperationsPipeline` (SQLite idempotency → prompt-injection scan → AI intelligence → deterministic policy gate → approval → simulated HazelJS execution).
+  - **Typed error model (`GmailProviderError`)** ([`src/gmail/errors.ts`](src/gmail/errors.ts)): Retries ONLY transient errors (`RATE_LIMITED`, `SERVICE_UNAVAILABLE`, `TIMEOUT`) with bounded exponential backoff (`maxRetries`, `retryBaseDelayMs`, `maxBackoffMs`, respecting `retryAfterMs`). Permanent errors (`AUTH_ERROR`, `PERMISSION_DENIED`, `INVALID_RESPONSE`, `MESSAGE_NOT_FOUND`, `PAGINATION_ERROR`, `UNCONFIGURED`) are never retried.
+  - All sync lifecycle milestones, retries, and provider errors are recorded in the single unified SQLite `audit_events` table (fail-closed if initial sync audit logging fails; earlier Phase 2/3 SQLite files upgrade automatically to allow mailbox-level events).
+
+### Future OAuth Architecture & Read-Only Permission Strategy
+
+- **Unconfigured placeholder ([`src/gmail/oauth.ts`](src/gmail/oauth.ts)):** Defines `GmailOAuthAuthorizer`, `GmailTokenStore`, `GmailOAuthConfigSchema`, and `UnconfiguredGmailOAuthAdapter` (which reports `state: 'unconfigured'` and fails closed with `UNCONFIGURED` if live auth methods are called).
+- **Least-privilege scopes:** Only read-only scopes (`https://www.googleapis.com/auth/gmail.readonly` and `gmail.metadata`) are permitted by `validateGmailOAuthConfig`; write/send/modify/full-access scopes (`gmail.send`, `gmail.compose`, `gmail.modify`, `https://mail.google.com/`) are rejected.
+- **Steps required during final live integration (postponed until later):**
+  1. Create a dedicated test Gmail account and Google Cloud OAuth desktop/loopback client with `gmail.readonly` scope only.
+  2. Implement a `LiveGmailOAuthAdapter` + secure local `GmailTokenStore` (storing tokens only in gitignored local files, never in SQLite audit logs or terminal output).
+  3. Implement a read-only `LiveGmailProvider` satisfying `GmailMailboxProvider` using Gmail API v1 `users.getProfile`, `users.messages.list`, `users.messages.get`, and `users.threads.get`.
+  4. Verify pagination, rate-limit backoff, and idempotency against the dedicated test mailbox under `DRY_RUN=true` before any future write capability is considered.
+
+### Offline Demonstration
+
+```bash
+npm run demo:gmail
+```
+
+Runs a multi-page sync of the deterministic mock Gmail inbox through AI intelligence, the policy gate, and SQLite persistence, then executes a second sync pass showing duplicate skipping plus safe handling of simulated rate limits, auth failures, and pagination loops — completely offline.
 
 ---
 
@@ -210,8 +256,9 @@ npm ci
 | `npm run demo` | Run all 8 sample emails in non-interactive demo mode (static provider answers **APPROVE** automatically; no human review) |
 | `npm run demo:reject` | Run all 8 sample emails in non-interactive demo mode (static provider answers **REJECT** automatically; no human review) |
 | `npm run demo:ai` | Run all Phase 3 **AI Email Intelligence** mock scenarios (normal work, urgent complaint, meeting, marketing, injection, ambiguous, malformed output, and timeout) offline with SQLite audit output |
+| `npm run demo:gmail` | Run the Phase 4 **Read-Only Gmail Architecture** offline demo (multi-page mock inbox sync, normalization, AI + policy processing, duplicate skipping, error/retry handling, and SQLite audit history) |
 | `npm run demo:autonomous` | Run the **HazelJS Autonomous Application Runtime (AAR)** demo (approval, rejection, policy-gate block, and run history/timeline) |
-| `npm test` | Execute the automated test suite (201 tests across 8 files) |
+| `npm test` | Execute the automated test suite (219 tests across 9 files) |
 | `npm run typecheck` | Perform strict TypeScript type checking (`tsc --noEmit`) |
 | `npm run build` | Compile the TypeScript project to JavaScript in the `dist/` folder |
 
@@ -357,6 +404,7 @@ The automated test suite (`npm test`) verifies all challenge requirements:
 | **+** | HazelJS Autonomous Application Runtime (AAR): `@Autonomous`, `@Observe`, `@Capability`, `approval-required`, `simulation: true` barrier, approval/rejection paths, policy-gate routing, and run history/timeline | [`tests/autonomous.test.ts`](tests/autonomous.test.ts) |
 | **+** | Durable SQLite persistence across restarts, database-level idempotency & concurrent duplicates, failure/retry & crash recovery, structured audit timelines, sensitive-data redaction, and fail-safe persistence errors | [`tests/persistence.test.ts`](tests/persistence.test.ts) |
 | **+** | Provider-independent AI Email Intelligence: deterministic mock scenarios, strict Zod output validation, timeout/failure handling, configurable confidence & review tiers, prompt-injection & compromised-provider isolation, redaction, and SQLite AI audit events | [`tests/ai-intelligence.test.ts`](tests/ai-intelligence.test.ts) |
+| **+** | Read-only Gmail architecture: `MockGmailProvider`, multi-page pagination & loop detection, HTML/base64url/attachment normalization, bounded transient retries vs. non-retryable auth/permission errors, unconfigured least-privilege OAuth contract, Gmail→AI→SQLite idempotency, redaction, and legacy DB migration | [`tests/gmail-integration.test.ts`](tests/gmail-integration.test.ts) |
 
 ---
 
@@ -392,7 +440,7 @@ The automated test suite (`npm test`) verifies all challenge requirements:
 - **Offline Mock AI Provider (No Live LLM Yet):** Both `RuleBasedTriage` and `MockEmailIntelligenceProvider` are deterministic offline implementations. Real external LLM connectivity has not yet been implemented or tested; confidence thresholds (`0.60` / `0.75`) are sensible mock defaults that must be calibrated when connecting a real model.
 - **Heuristic Injection Scanning:** The injection scanner detects known jailbreak and role-hijack patterns. Because heuristic patterns can be bypassed by creative phrasing, the system relies on the policy gate and human approval as primary safeguards.
 - **Local Single-Node Persistence:** Durable execution records and audit logs for `EmailOperationsPipeline` are persisted locally in SQLite (`.data/mailops.sqlite`). In-flight approval prompts (`ActionExecutor` authorization ledger) and the standalone AAR demo (`MemoryAutonomousRunStore`) remain in-memory, and local SQLite is not a distributed or cryptographically tamper-proof audit store.
-- **No Real Mailbox Connections:** By design, this project does not connect to Microsoft Graph or Gmail APIs. Real integrations should only be connected with OAuth token scoping and strict rate limits.
+- **No Live Gmail Connection or Incremental History Sync Yet:** Phase 4 verifies the read-only Gmail architecture offline via `MockGmailProvider` and `UnconfiguredGmailOAuthAdapter`. Real Gmail API connectivity, live OAuth token management, and Gmail `historyId` incremental sync have not yet been implemented or tested; all operations remain read-only and simulation-only.
 
 ---
 
