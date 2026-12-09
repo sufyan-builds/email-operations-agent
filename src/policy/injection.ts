@@ -35,8 +35,8 @@ function normalizeForScan(text: string): string {
   return text.normalize('NFKC').replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF\u00AD]/g, '');
 }
 
-export function scanForInjection(subject: string, body: string): InjectionScan {
-  const text = normalizeForScan(`${subject}\n${body}`);
+export function scanForInjection(subject: string, body: string, from = ''): InjectionScan {
+  const text = normalizeForScan(from ? `${from}\n${subject}\n${body}` : `${subject}\n${body}`);
   const matches = INJECTION_PATTERNS.filter((p) => p.re.test(text)).map((p) => p.name);
   return { suspicious: matches.length > 0, matches };
 }

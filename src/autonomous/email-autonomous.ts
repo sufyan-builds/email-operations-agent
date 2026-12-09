@@ -67,8 +67,15 @@ export class AutonomousEmailService {
    */
   @Observe(EMAIL_RECEIVED_EVENT)
   async onEmailReceived(email: Email): Promise<ObservedEmailAnalysis> {
-    const raw = await this.triageEngine.triage(email);
-    const validation = validateTriage(raw);
+    let raw: unknown;
+    let triageError: string | undefined;
+    try {
+      raw = await this.triageEngine.triage(email);
+    } catch (e) {
+      triageError = `triage engine threw: ${e instanceof Error ? e.message : String(e)}`;
+    }
+
+    const validation = triageError ? { ok: false as const, error: triageError } : validateTriage(raw);
     const triage = validation.ok ? validation.triage : null;
 
     const proposed = triage ? triage.suggestedAction : null;

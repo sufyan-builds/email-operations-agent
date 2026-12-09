@@ -82,7 +82,7 @@ export function evaluateAction(
 
     const reasons: string[] = [];
 
-    const scan = scanForInjection(email.subject, email.body);
+    const scan = scanForInjection(email.subject, email.body, email.from);
     if (scan.suspicious) {
       reasons.push(`Email contains instructions aimed at the agent (${scan.matches.join(', ')}); treated as untrusted.`);
     }

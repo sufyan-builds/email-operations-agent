@@ -9,6 +9,16 @@ dist/
 .env.*
 !.env.example
 
+# Local OAuth credentials, tokens, and private keys
+credentials.json
+token.json
+client_secret*.json
+oauth*.json
+*.pem
+*.key
+*.p12
+*.pfx
+
 # Logs
 *.log
 logs/
