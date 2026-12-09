@@ -8,10 +8,23 @@
  * ActionExecutor, which re-verifies authorization.
  */
 import 'reflect-metadata';
+import { randomUUID } from 'node:crypto';
 import { AgentEventType, AgentRuntime } from '@hazeljs/agent';
 import { ActionExecutor } from '../execution/action-executor';
 import { AGENT_NAME, EmailOpsAgent, PlannerLLM, buildInstruction } from '../agent/email-ops-agent';
 import { ApprovalProvider, askForApproval } from '../approval/approval';
+import {
+  computeContentHash,
+  computeIdempotencyKey,
+  maskEmailAddress,
+  redactSensitiveText,
+} from '../persistence/redact';
+import { SqliteMailOpsStore } from '../persistence/sqlite-store';
+import type {
+  ClaimProcessingResult,
+  MailOpsStore,
+  ProcessingStatus,
+} from '../persistence/types';
 import { evaluateAction, validateTriage } from '../policy/policy-gate';
 import { RuleBasedTriage, TriageEngine } from '../triage/triage';
 import {
@@ -24,9 +37,19 @@ import {
   TriageResult,
 } from '../types';
 
+export interface DuplicateSkipInfo {
+  skipped: true;
+  reason: string;
+  existingRunId: string;
+  existingStatus: ProcessingStatus;
+  retryable: boolean;
+}
+
 export interface PipelineReport {
   email: Email;
   runId: string;
+  idempotencyKey: string;
+  attempt: number;
   triage: TriageResult | null;
   validationError?: string;
   /** What the triage engine suggested (may be absent if output was invalid). */
@@ -39,12 +62,23 @@ export interface PipelineReport {
   approval: ApprovalStatus;
   approvalNote: string;
   execution: ExecutionResult;
+  /** Present when idempotency skipped a duplicate or already-handled event. */
+  duplicate?: DuplicateSkipInfo;
+}
+
+export interface ProcessOptions {
+  /** Optional explicit idempotency key; defaults to `computeIdempotencyKey(email)`. */
+  idempotencyKey?: string;
+  /** Allow reclaiming a previously `failed` or `interrupted` record. Default false. */
+  allowRetry?: boolean;
 }
 
 export interface PipelineOptions {
   triage?: TriageEngine;
   approval: ApprovalProvider;
   executor?: ActionExecutor;
+  /** Optional durable persistence store; defaults to an in-memory SQLite store. */
+  store?: MailOpsStore;
   /**
    * Approval timeout in ms (default 120000). Invalid values fall back to the
    * default; values above MAX_APPROVAL_TIMEOUT_MS are capped to it.
@@ -91,19 +125,31 @@ export function parseApprovalEvent(
 
 export class EmailOperationsPipeline {
   readonly executor: ActionExecutor;
+  readonly store: MailOpsStore;
+  private readonly ownsStore: boolean;
   private readonly triage: TriageEngine;
   private readonly approval: ApprovalProvider;
   private readonly runtime: AgentRuntime;
   private readonly planner: PlannerLLM;
   private readonly approvalTimeoutMs: number;
   private counter = 0;
-  /** runId -> info the approval handler needs (email, outcome). */
-  private readonly runs = new Map<string, { email: Email; status: ApprovalStatus; note: string }>();
+  /** runId -> info the approval handler needs (email, persistence keys, outcome). */
+  private readonly runs = new Map<
+    string,
+    { email: Email; idempotencyKey: string; attempt: number; status: ApprovalStatus; note: string }
+  >();
 
   constructor(opts: PipelineOptions) {
     this.triage = opts.triage ?? new RuleBasedTriage();
     this.approval = opts.approval;
     this.executor = opts.executor ?? new ActionExecutor();
+    if (opts.store) {
+      this.store = opts.store;
+      this.ownsStore = false;
+    } else {
+      this.store = new SqliteMailOpsStore(':memory:');
+      this.ownsStore = true;
+    }
     this.approvalTimeoutMs = resolveApprovalTimeoutMs(opts.approvalTimeoutMs);
 
     this.planner = new PlannerLLM();
@@ -147,6 +193,27 @@ export class EmailOperationsPipeline {
       this.runtime.rejectToolExecution(requestId);
       return;
     }
+
+    // Fail closed if we cannot record that approval was required.
+    try {
+      this.store.appendAuditEvent({
+        idempotencyKey: run.idempotencyKey,
+        runId,
+        emailId: run.email.id,
+        attempt: run.attempt,
+        eventType: 'approval_required',
+        outcome: 'pending',
+        details: { action },
+      });
+    } catch (e) {
+      const msg = redactSensitiveText(e instanceof Error ? e.message : String(e), 160);
+      run.status = 'invalid';
+      run.note = `Approval aborted: persistence audit failed (${msg}).`;
+      this.executor.recordApproval(runId, 'invalid');
+      this.runtime.rejectToolExecution(requestId);
+      return;
+    }
+
     const outcome = await askForApproval(
       this.approval,
       {
@@ -156,6 +223,33 @@ export class EmailOperationsPipeline {
       },
       this.approvalTimeoutMs,
     );
+
+    const approvalEventType =
+      outcome.status === 'approved'
+        ? 'approval_approved'
+        : outcome.status === 'rejected'
+          ? 'approval_rejected'
+          : 'approval_failed';
+    try {
+      this.store.appendAuditEvent({
+        idempotencyKey: run.idempotencyKey,
+        runId,
+        emailId: run.email.id,
+        attempt: run.attempt,
+        eventType: approvalEventType,
+        outcome: outcome.status,
+        details: { action, note: outcome.note },
+      });
+    } catch (e) {
+      // Fail closed: never allow an approval through if audit logging failed.
+      const msg = redactSensitiveText(e instanceof Error ? e.message : String(e), 160);
+      run.status = 'invalid';
+      run.note = `Approval aborted: persistence audit failed (${msg}).`;
+      this.executor.recordApproval(runId, 'invalid');
+      this.runtime.rejectToolExecution(requestId);
+      return;
+    }
+
     run.status = outcome.status;
     run.note = outcome.note;
     this.executor.recordApproval(runId, outcome.status);
@@ -163,8 +257,134 @@ export class EmailOperationsPipeline {
     else this.runtime.rejectToolExecution(requestId);
   }
 
-  async process(email: Email): Promise<PipelineReport> {
-    const runId = `${email.id.replace(/[^A-Za-z0-9_-]/g, '_')}-${++this.counter}`;
+  /** Close the internal store if created by this pipeline (injected stores remain caller-owned). */
+  close(): void {
+    if (this.ownsStore) {
+      this.store.close();
+    }
+  }
+
+  private tryMarkFailed(
+    idempotencyKey: string,
+    runId: string,
+    email: Email,
+    attempt: number,
+    errorDetail: string,
+    extras: {
+      triage?: TriageResult | null;
+      proposedAction?: string | null;
+      policyVerdict?: PolicyDecision['verdict'] | null;
+      finalAction?: ActionType | null;
+      approvalStatus?: ApprovalStatus | null;
+      executionStatus?: ExecutionResult['status'] | null;
+    } = {},
+  ): void {
+    try {
+      this.store.appendAuditEvent({
+        idempotencyKey,
+        runId,
+        emailId: email.id,
+        attempt,
+        eventType: 'execution_failed',
+        outcome: 'failed',
+        details: { detail: errorDetail },
+      });
+    } catch {
+      /* best-effort audit on failure path */
+    }
+    try {
+      this.store.finishProcessing({
+        idempotencyKey,
+        runId,
+        status: 'failed',
+        category: extras.triage?.category ?? null,
+        urgency: extras.triage?.urgency ?? null,
+        proposedAction: extras.proposedAction ?? null,
+        policyVerdict: extras.policyVerdict ?? null,
+        finalAction: extras.finalAction ?? null,
+        approvalStatus: extras.approvalStatus ?? null,
+        executionStatus: extras.executionStatus ?? 'failed',
+        errorMessage: errorDetail,
+      });
+    } catch {
+      /* best-effort status transition when storage is already degraded */
+    }
+  }
+
+  async process(email: Email, opts?: ProcessOptions): Promise<PipelineReport> {
+    const safeEmailId = email.id.replace(/[^A-Za-z0-9_-]/g, '_') || 'email';
+    const runId = `${safeEmailId}-${++this.counter}-${randomUUID().slice(0, 8)}`;
+    const idempotencyKey = opts?.idempotencyKey?.trim() || computeIdempotencyKey(email);
+
+    // 0) Atomic persistence claim (idempotency enforced at the database layer).
+    let claim: ClaimProcessingResult;
+    try {
+      claim = this.store.claimProcessing({
+        idempotencyKey,
+        runId,
+        emailId: email.id,
+        senderRedacted: maskEmailAddress(email.from),
+        subjectRedacted: redactSensitiveText(email.subject, 160),
+        contentHash: computeContentHash(email),
+        allowRetry: opts?.allowRetry === true,
+      });
+    } catch (e) {
+      const msg = redactSensitiveText(e instanceof Error ? e.message : String(e), 200);
+      return {
+        email,
+        runId,
+        idempotencyKey,
+        attempt: 0,
+        triage: null,
+        proposedAction: null,
+        policy: {
+          verdict: 'block',
+          action: null,
+          reasons: [`Persistence layer unavailable (${msg}); failing safe without executing.`],
+        },
+        finalAction: null,
+        approval: 'not_requested',
+        approvalNote: 'Aborted before approval: persistence claim failed.',
+        execution: {
+          status: 'failed',
+          simulated: true,
+          detail: `Persistence failed safely before processing: ${msg}`,
+        },
+      };
+    }
+
+    if (claim.outcome === 'duplicate') {
+      return {
+        email,
+        runId,
+        idempotencyKey,
+        attempt: claim.record.attemptCount,
+        triage: null,
+        proposedAction: null,
+        policy: {
+          verdict: 'block',
+          action: null,
+          reasons: [`Duplicate event skipped: ${claim.reason}`],
+        },
+        finalAction: null,
+        approval: 'not_requested',
+        approvalNote: 'Duplicate event skipped; no approval requested.',
+        execution: {
+          status: 'not_executed',
+          simulated: true,
+          detail: `Duplicate skipped (${claim.record.status}): ${claim.reason}`,
+        },
+        duplicate: {
+          skipped: true,
+          reason: claim.reason,
+          existingRunId: claim.record.currentRunId,
+          existingStatus: claim.record.status,
+          retryable: claim.retryable,
+        },
+      };
+    }
+
+    const attempt = claim.record.attemptCount;
 
     // 1) Triage (untrusted output)
     let raw: unknown;
@@ -201,6 +421,8 @@ export class EmailOperationsPipeline {
     const base = {
       email,
       runId,
+      idempotencyKey,
+      attempt,
       triage,
       validationError: validation.ok ? undefined : validation.error,
       proposedAction: proposed,
@@ -209,12 +431,131 @@ export class EmailOperationsPipeline {
       finalAction: effective.verdict === 'block' ? null : effective.action,
     };
 
+    // Record policy audit events BEFORE any execution or approval occurs (fail-closed).
+    try {
+      this.store.appendAuditEvent({
+        idempotencyKey,
+        runId,
+        emailId: email.id,
+        attempt,
+        eventType: 'policy_decision_produced',
+        outcome: policy.verdict,
+        details: {
+          category: triage?.category ?? null,
+          urgency: triage?.urgency ?? null,
+          proposedAction: proposed,
+          policyVerdict: policy.verdict,
+          effectiveVerdict: effective.verdict,
+          finalAction: base.finalAction,
+          reasons: policy.reasons,
+          validationError: base.validationError ?? null,
+        },
+      });
+      if (policy.verdict === 'block') {
+        this.store.appendAuditEvent({
+          idempotencyKey,
+          runId,
+          emailId: email.id,
+          attempt,
+          eventType: 'processing_blocked',
+          outcome: effective.verdict === 'block' ? 'blocked' : 'fallback_review',
+          details: {
+            proposedAction: proposed,
+            fallbackAction: fallbackPolicy?.action ?? null,
+            reasons: policy.reasons,
+          },
+        });
+      }
+    } catch (e) {
+      const msg = redactSensitiveText(e instanceof Error ? e.message : String(e), 200);
+      this.tryMarkFailed(idempotencyKey, runId, email, attempt, `Audit write failed before execution: ${msg}`, {
+        triage,
+        proposedAction: proposed,
+        policyVerdict: policy.verdict,
+        finalAction: null,
+        approvalStatus: 'not_requested',
+      });
+      return {
+        ...base,
+        finalAction: null,
+        approval: 'not_requested',
+        approvalNote: 'Aborted before execution: persistence audit write failed.',
+        execution: {
+          status: 'failed',
+          simulated: true,
+          detail: `Persistence failed safely before execution: ${msg}`,
+        },
+      };
+    }
+
     if (effective.verdict === 'block' || !effective.action) {
+      try {
+        this.store.finishProcessing({
+          idempotencyKey,
+          runId,
+          status: 'blocked',
+          category: triage?.category ?? null,
+          urgency: triage?.urgency ?? null,
+          proposedAction: proposed,
+          policyVerdict: policy.verdict,
+          finalAction: null,
+          approvalStatus: 'not_requested',
+          executionStatus: 'not_executed',
+          errorMessage: policy.reasons.join(' '),
+        });
+      } catch (e) {
+        const msg = redactSensitiveText(e instanceof Error ? e.message : String(e), 200);
+        return {
+          ...base,
+          approval: 'not_requested',
+          approvalNote: 'Blocked by policy; persistence finalization failed.',
+          execution: {
+            status: 'failed',
+            simulated: true,
+            detail: `Persistence failed while recording blocked outcome: ${msg}`,
+          },
+        };
+      }
       return {
         ...base,
         approval: 'not_requested',
         approvalNote: 'Blocked by policy; nobody was asked to approve.',
         execution: { status: 'not_executed', simulated: true, detail: 'Blocked by policy gate.' },
+      };
+    }
+
+    // Record execution attempt BEFORE authorizing executor or invoking HazelJS agent (fail-closed).
+    try {
+      this.store.appendAuditEvent({
+        idempotencyKey,
+        runId,
+        emailId: email.id,
+        attempt,
+        eventType: 'execution_attempted',
+        outcome: 'started',
+        details: {
+          action: effective.action,
+          requiresApproval: effective.verdict === 'require_approval',
+        },
+      });
+    } catch (e) {
+      const msg = redactSensitiveText(e instanceof Error ? e.message : String(e), 200);
+      this.tryMarkFailed(idempotencyKey, runId, email, attempt, `Audit write failed before execution: ${msg}`, {
+        triage,
+        proposedAction: proposed,
+        policyVerdict: policy.verdict,
+        finalAction: effective.action,
+        approvalStatus: 'not_requested',
+      });
+      return {
+        ...base,
+        approval: 'not_requested',
+        approvalNote: 'Aborted before execution: persistence audit write failed.',
+        execution: {
+          status: 'failed',
+          simulated: true,
+          detail: `Persistence failed safely before execution: ${msg}`,
+        },
       };
     }
 
@@ -225,6 +566,8 @@ export class EmailOperationsPipeline {
     });
     this.runs.set(runId, {
       email,
+      idempotencyKey,
+      attempt,
       status: effective.verdict === 'require_approval' ? 'invalid' : 'not_required',
       note: effective.verdict === 'require_approval' ? 'No approval was recorded.' : 'No approval required.',
     });
@@ -253,6 +596,71 @@ export class EmailOperationsPipeline {
                   ? `Not executed: approval ${run.status}.`
                   : 'Agent finished without executing an action.',
             });
+
+      const finalStatus: Exclude<ProcessingStatus, 'processing' | 'interrupted'> =
+        execution.status === 'simulated_executed'
+          ? 'completed'
+          : run.status === 'rejected' && execution.status === 'not_executed'
+            ? 'rejected'
+            : 'failed';
+
+      try {
+        if (finalStatus === 'completed') {
+          this.store.appendAuditEvent({
+            idempotencyKey,
+            runId,
+            emailId: email.id,
+            attempt,
+            eventType: 'execution_completed',
+            outcome: execution.status,
+            details: {
+              action: effective.action,
+              simulated: execution.simulated,
+              detail: execution.detail,
+            },
+          });
+        } else if (finalStatus === 'failed') {
+          this.store.appendAuditEvent({
+            idempotencyKey,
+            runId,
+            emailId: email.id,
+            attempt,
+            eventType: 'execution_failed',
+            outcome: execution.status,
+            details: {
+              action: effective.action,
+              approval: run.status,
+              detail: execution.detail,
+            },
+          });
+        }
+
+        this.store.finishProcessing({
+          idempotencyKey,
+          runId,
+          status: finalStatus,
+          category: triage?.category ?? null,
+          urgency: triage?.urgency ?? null,
+          proposedAction: proposed,
+          policyVerdict: policy.verdict,
+          finalAction: effective.action,
+          approvalStatus: run.status,
+          executionStatus: execution.status,
+          errorMessage: finalStatus === 'failed' ? execution.detail : null,
+        });
+      } catch (e) {
+        const msg = redactSensitiveText(e instanceof Error ? e.message : String(e), 200);
+        return {
+          ...base,
+          approval: run.status,
+          approvalNote: run.note,
+          execution: {
+            status: 'failed',
+            simulated: true,
+            detail: `Persistence failed while finalizing run: ${msg}`,
+          },
+        };
+      }
 
       return { ...base, approval: run.status, approvalNote: run.note, execution };
     } finally {

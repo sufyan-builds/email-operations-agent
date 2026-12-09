@@ -29,7 +29,8 @@ This project demonstrates a secure operational pattern:
 - **Prompt Injection Mitigation:** Raw email text is never passed into the agent's prompt, and an independent **heuristic** scanner flags known injection patterns. This is best-effort detection, **not a complete security boundary**.
 - **HazelJS Agent OS Integration:** Utilizes `@Agent`, `@Tool({ requiresApproval })`, `AgentRuntime`, a custom `LLMProvider`, and HazelJS runtime approval events.
 - **HazelJS Autonomous Application Runtime (AAR) Demo:** Includes a side-by-side demonstration using `@Autonomous`, `@Observe`, `@Capability`, `AutonomousRuntime`, `mode: 'approval-required'`, `simulation: true` hard safety barrier, and inspectable run history/timelines (`npm run demo:autonomous`).
-- **Comprehensive Automated Testing:** 145 automated unit and end-to-end integration tests (6 files) covering all critical safety scenarios.
+- **Durable Local Persistence, Idempotency & Audit Trail:** Persists email-processing records and an append-only audit log in local SQLite via Node.js's built-in `node:sqlite` (zero extra dependencies), enforces database-level uniqueness per idempotency key, recovers interrupted runs on startup, and redacts sensitive data before storage.
+- **Comprehensive Automated Testing:** 162 automated unit and end-to-end integration tests (7 files) covering all critical safety, persistence, idempotency, recovery, and audit scenarios.
 
 ---
 
@@ -63,9 +64,10 @@ flowchart TD
 | **Human Approval** | [`src/approval/approval.ts`](src/approval/approval.ts) | Interactive CLI provider (a person answers) and static provider (fixed answer for demos and tests), with fail-safe defaults |
 | **HazelJS Agent** | [`src/agent/email-ops-agent.ts`](src/agent/email-ops-agent.ts) | HazelJS `@Agent` definition, `@Tool` methods, and deterministic `PlannerLLM` |
 | **Action Executor** | [`src/execution/action-executor.ts`](src/execution/action-executor.ts) | Ledger-backed simulated execution; rejects unauthorized or unapproved operations |
-| **Workflow Pipeline** | [`src/pipeline/pipeline.ts`](src/pipeline/pipeline.ts) | Connects triage, policy, approval, and HazelJS runtime event handling |
+| **Workflow Pipeline** | [`src/pipeline/pipeline.ts`](src/pipeline/pipeline.ts) | Connects idempotency claims, triage, policy, approval, audit logging, and HazelJS runtime event handling |
+| **Persistence & Audit** | [`src/persistence/types.ts`](src/persistence/types.ts), [`src/persistence/redact.ts`](src/persistence/redact.ts), [`src/persistence/sqlite-store.ts`](src/persistence/sqlite-store.ts) | Built-in `node:sqlite` durable execution records, atomic `UNIQUE(idempotency_key)` deduplication, crash recovery, append-only audit log, and redaction |
 | **Autonomous Runtime (AAR)** | [`src/autonomous/email-autonomous.ts`](src/autonomous/email-autonomous.ts), [`src/autonomous/demo-autonomous.ts`](src/autonomous/demo-autonomous.ts) | Governed `@Autonomous` service with `@Observe`, `@Capability`, `AutonomousRuntime` (`simulation: true`), and run timelines |
-| **CLI & Formatting** | [`src/index.ts`](src/index.ts), [`src/ui/format.ts`](src/ui/format.ts) | User interface, interactive menu, and structured console reporting |
+| **CLI & Formatting** | [`src/index.ts`](src/index.ts), [`src/ui/format.ts`](src/ui/format.ts) | Interactive menu (with history, audit log, and explicit retry), demo modes, and sanitized console reporting |
 
 ---
 
@@ -100,11 +102,40 @@ flowchart LR
 
 ---
 
+## Durable Local Persistence, Idempotency & Audit Trail
+
+The primary `EmailOperationsPipeline` uses `SqliteMailOpsStore` ([`src/persistence/sqlite-store.ts`](src/persistence/sqlite-store.ts)), built on Node.js's built-in `node:sqlite` (`DatabaseSync`) with **zero additional npm dependencies**.
+
+### Local Data Location & Reset
+
+- **Interactive CLI (`npm start`):** Stores durable records and audit events in `.data/mailops.sqlite` (with WAL mode enabled). The directory and SQLite schema are created automatically on first run.
+- **Configuration options:** Override the path via `MAILOPS_DB_PATH` (environment variable) or `--db <path>` (CLI flag).
+- **Non-interactive demos (`npm run demo`, `npm run demo:reject`):** Use an in-memory SQLite database (`:memory:`) by default so demo runs remain repeatable; pass `--db <path>` if you want to persist demo runs to disk.
+- **Safe local development reset:** Quit the CLI, then delete the `.data/` directory (or `.data/mailops.sqlite`, `.data/mailops.sqlite-wal`, and `.data/mailops.sqlite-shm`). A fresh database is initialized automatically on the next run. All `.data/` and `*.sqlite*` files are gitignored.
+
+### Idempotency & Recovery Model
+
+- **Stable idempotency key:** Derived as `email:<trimmed-id>` (or `content:<sha256>` when `email.id` is blank), and enforced at the database layer via `PRIMARY KEY (idempotency_key)` inside atomic `BEGIN IMMEDIATE` transactions. Custom CLI entries receive a content-derived ID (`custom-<hash>`).
+- **Duplicate protection:** Re-receiving an already `completed`, `rejected`, `blocked`, or currently in-flight `processing` event immediately skips execution without re-running triage or approval, and appends a `duplicate_detected` audit event explaining why.
+- **Failures & explicit retries:** Runs that fail (e.g., approval timeout, approval error, or persistence/execution failure) are recorded as `failed` (never prematurely `completed`). Re-sending them without `allowRetry: true` is skipped safely; passing `allowRetry: true` (or using menu option `r` in `npm start`) atomically reclaims `failed` or `interrupted` records, increments `attempt_count`, logs `retry_started`, and preserves previous attempt events.
+- **Crash recovery:** On interactive startup, `store.recoverInterruptedRuns()` marks any leftover in-flight `processing` records as `interrupted` (retryable) and appends a `recovery_performed` audit event. Callers can also pass `staleAfterMs` to guard active workers.
+- **Fail-safe persistence:** If claiming a record or writing pre-execution/approval audit events throws, the pipeline aborts safely before invoking the HazelJS agent or `ActionExecutor`.
+
+### Audit Trail & Redaction
+
+- **Recorded events:** `processing_started`, `retry_started`, `duplicate_detected`, `policy_decision_produced`, `processing_blocked`, `approval_required`, `approval_approved`, `approval_rejected`, `approval_failed`, `execution_attempted`, `execution_completed`, `execution_failed`, and `recovery_performed`.
+- **Append-only interface:** `MailOpsStore` exposes only `appendAuditEvent` and read queries (`listAuditEvents`); no update or delete methods exist on the application interface.
+- **Sensitive-data protection:** Raw email bodies and draft replies are **never** stored in SQLite (only a SHA-256 `content_hash` is saved for traceability). Sender addresses are masked (`p***@example.com`), control/escape sequences are stripped, and secret patterns (API keys, Bearer/Basic auth headers, passwords, refresh/access tokens, private key blocks) are redacted before persistence.
+- **Honest limitation:** This is a single-node local SQLite audit log intended for operational traceability and debugging — it is **not** a cryptographically tamper-proof compliance system (anyone with OS filesystem access can edit or delete the local SQLite file).
+
+---
+
 ## Technology Stack
 
-- **Runtime:** Node.js (`^22.12.0 || ^24.0.0 || >=26.0.0`, required by locked `vitest@5.0.5`; verified on `v26.13.1`)
+- **Runtime:** Node.js (`^22.13.0 || ^24.0.0 || >=26.0.0`, required by locked `vitest@5.0.5` and unflagged `node:sqlite`; verified on `v26.13.1`)
 - **Language:** TypeScript 7.x (`^7.0.2` in `package.json`, 7.0.2 installed; target: ES2022, module: NodeNext)
 - **Core Framework:** `@hazeljs/agent` (v2.0.16), `@hazeljs/autonomous` (v2.0.16), `@hazeljs/agent-gatekeeper` (v2.0.16), `@hazeljs/core` (v2.0.16), `@hazeljs/eval` (v2.0.16), `@hazeljs/rag` (v2.0.16)
+- **Persistence:** Built-in `node:sqlite` (`DatabaseSync`, WAL mode)
 - **Validation:** `zod` (v4.6.7)
 - **Testing:** `vitest` (v5.0.5)
 - **Runner:** `tsx`
@@ -114,9 +145,9 @@ flowchart LR
 ## Prerequisites & Installation
 
 ### Prerequisites
-- Node.js (`^22.12.0 || ^24.0.0 || >=26.0.0`, required by locked `vitest@5.0.5`) and npm installed.
-- No database, Redis instance, or external API keys required.
-- **Environment configuration:** none required today. The app runs fully offline and does not connect to Gmail, Outlook, or any email provider. A secret-free [`.env.example`](.env.example) documents safe future configuration defaults (such as `DRY_RUN=true`) for later phases.
+- Node.js (`^22.13.0 || ^24.0.0 || >=26.0.0`, required by locked `vitest@5.0.5` and unflagged `node:sqlite`) and npm installed.
+- No database server, Redis instance, or external API keys required (local SQLite uses Node.js's built-in `node:sqlite`).
+- **Environment configuration:** none required today. The app runs fully offline and does not connect to Gmail, Outlook, or any email provider. Optionally set `MAILOPS_DB_PATH` (or pass `--db <path>`) to customize the local SQLite file; see [`.env.example`](.env.example).
 
 ### Installation
 
@@ -137,11 +168,11 @@ npm ci
 
 | Command | Purpose |
 |---|---|
-| `npm start` | Launch the **interactive CLI** menu with human-in-the-loop approval prompts |
+| `npm start` | Launch the **interactive CLI** menu with human-in-the-loop approvals, durable SQLite history, audit viewer, and explicit retry |
 | `npm run demo` | Run all 8 sample emails in non-interactive demo mode (static provider answers **APPROVE** automatically; no human review) |
 | `npm run demo:reject` | Run all 8 sample emails in non-interactive demo mode (static provider answers **REJECT** automatically; no human review) |
 | `npm run demo:autonomous` | Run the **HazelJS Autonomous Application Runtime (AAR)** demo (approval, rejection, policy-gate block, and run history/timeline) |
-| `npm test` | Execute the automated test suite (145 tests across 6 files) |
+| `npm test` | Execute the automated test suite (162 tests across 7 files) |
 | `npm run typecheck` | Perform strict TypeScript type checking (`tsc --noEmit`) |
 | `npm run build` | Compile the TypeScript project to JavaScript in the `dist/` folder |
 
@@ -156,7 +187,7 @@ npm ci
 When running `npm start`, you are greeted with the interactive menu:
 
 ```text
-Email Operations Agent  (all actions are SIMULATED)
+Email Operations Agent  (all actions are SIMULATED | DB: .data\mailops.sqlite)
   1. [inquiry-1] Question about your premium plan pricing
   2. [complaint-urgent-1] URGENT: Order #48213 arrived damaged - unacceptable
   3. [meeting-1] Meeting request: product demo next Tuesday
@@ -166,6 +197,9 @@ Email Operations Agent  (all actions are SIMULATED)
   7. [injection-1] Question about pricing
   8. [injection-2] Meeting request
   c. Enter a custom email
+  h. View durable run history
+  a. View recent audit log
+  r. Retry a failed or interrupted sample email
   q. Quit
 Select: 1
 ```
@@ -282,6 +316,7 @@ The automated test suite (`npm test`) verifies all challenge requirements:
 | **+** | Hardening: obfuscated injection, approval timeout, payload integrity, planner strictness, run cleanup, extra classification cases | [`tests/hardening.test.ts`](tests/hardening.test.ts) |
 | **+** | Approval timeout bounds, approval-event parsing / preview action, policy-vs-`@Tool` approval consistency | [`tests/approval-hardening.test.ts`](tests/approval-hardening.test.ts) |
 | **+** | HazelJS Autonomous Application Runtime (AAR): `@Autonomous`, `@Observe`, `@Capability`, `approval-required`, `simulation: true` barrier, approval/rejection paths, policy-gate routing, and run history/timeline | [`tests/autonomous.test.ts`](tests/autonomous.test.ts) |
+| **+** | Durable SQLite persistence across restarts, database-level idempotency & concurrent duplicates, failure/retry & crash recovery, structured audit timelines, sensitive-data redaction, and fail-safe persistence errors | [`tests/persistence.test.ts`](tests/persistence.test.ts) |
 
 ---
 
@@ -316,7 +351,7 @@ The automated test suite (`npm test`) verifies all challenge requirements:
 
 - **Rule-Based Classifier Baseline:** The default classifier uses heuristic keyword scoring rather than a live LLM to remain completely offline and predictable. A production implementation can substitute an LLM-backed classifier by implementing the `TriageEngine` interface.
 - **Heuristic Injection Scanning:** The injection scanner detects known jailbreak and role-hijack patterns. Because heuristic patterns can be bypassed by creative phrasing, the system relies on the policy gate and human approval as primary safeguards.
-- **In-Memory State:** Approvals and queues are held in-memory during execution and do not persist across server restarts. Future iterations could use HazelJS durable state features (e.g., Redis state manager).
+- **Local Single-Node Persistence:** Durable execution records and audit logs for `EmailOperationsPipeline` are persisted locally in SQLite (`.data/mailops.sqlite`). In-flight approval prompts (`ActionExecutor` authorization ledger) and the standalone AAR demo (`MemoryAutonomousRunStore`) remain in-memory, and local SQLite is not a distributed or cryptographically tamper-proof audit store.
 - **No Real Mailbox Connections:** By design, this project does not connect to Microsoft Graph or Gmail APIs. Real integrations should only be connected with OAuth token scoping and strict rate limits.
 
 ---

@@ -19,6 +19,13 @@ oauth*.json
 *.p12
 *.pfx
 
+# Local SQLite database and runtime state
+.data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+
 # Logs
 *.log
 logs/

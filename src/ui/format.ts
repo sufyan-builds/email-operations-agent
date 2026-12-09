@@ -1,4 +1,5 @@
-/** Human-readable rendering of a PipelineReport (plain console text). */
+/** Human-readable rendering of a PipelineReport, durable history, and audit events. */
+import type { AuditEvent, ProcessingRecord } from '../persistence/types';
 import { PipelineReport } from '../pipeline/pipeline';
 
 /**
@@ -57,6 +58,16 @@ export function formatReport(r: PipelineReport): string {
   out.push(`SUBJECT ${sanitizeTerminalText(r.email.subject)}`);
   out.push('-'.repeat(72));
 
+  if (r.duplicate?.skipped) {
+    out.push('IDEMPOTENCY  (DUPLICATE SKIPPED - no action re-executed)');
+    out.push(line('Key:', sanitizeTerminalText(r.idempotencyKey)));
+    out.push(line('Existing run:', sanitizeTerminalText(r.duplicate.existingRunId)));
+    out.push(line('Status:', `[${r.duplicate.existingStatus.toUpperCase()}]`));
+    out.push(line('Retryable:', r.duplicate.retryable ? 'YES (use explicit retry)' : 'NO'));
+    out.push(line('Reason:', sanitizeTerminalText(r.duplicate.reason)));
+    return out.join('\n');
+  }
+
   out.push('1. CLASSIFICATION');
   if (r.triage) {
     out.push(line('Category:', `${r.triage.category}  (confidence ${r.triage.confidence})`));
@@ -87,5 +98,42 @@ export function formatReport(r: PipelineReport): string {
   out.push(line('Action:', r.finalAction ?? '(none)'));
   out.push(line('Status:', `[${r.execution.status.toUpperCase()}]`));
   out.push(line('Detail:', sanitizeTerminalText(r.execution.detail)));
+  return out.join('\n');
+}
+
+export function formatProcessingHistory(records: ProcessingRecord[]): string {
+  if (records.length === 0) return 'No durable processing records stored yet.';
+  const out: string[] = [
+    '='.repeat(72),
+    `DURABLE PROCESSING HISTORY (${records.length} record${records.length === 1 ? '' : 's'})`,
+    '-'.repeat(72),
+  ];
+  for (const rec of records) {
+    out.push(
+      `  [${rec.status.toUpperCase().padEnd(11)}] key=${sanitizeTerminalText(rec.idempotencyKey)} | ` +
+        `run=${sanitizeTerminalText(rec.currentRunId)} | attempts=${rec.attemptCount} | ` +
+        `action=${rec.finalAction ?? '(none)'} | sender=${sanitizeTerminalText(rec.senderRedacted)}`,
+    );
+    if (rec.errorMessage) {
+      out.push(`               error=${sanitizeTerminalText(rec.errorMessage)}`);
+    }
+  }
+  return out.join('\n');
+}
+
+export function formatAuditEvents(events: AuditEvent[]): string {
+  if (events.length === 0) return 'No audit events recorded yet.';
+  const out: string[] = [
+    '='.repeat(72),
+    `AUDIT TRAIL (${events.length} event${events.length === 1 ? '' : 's'})`,
+    '-'.repeat(72),
+  ];
+  for (const ev of events) {
+    const outcome = ev.outcome ? ` (${sanitizeTerminalText(ev.outcome)})` : '';
+    out.push(
+      `  #${String(ev.id).padEnd(4)} ${ev.timestamp} | ${ev.eventType}${outcome} | ` +
+        `key=${sanitizeTerminalText(ev.idempotencyKey)} | run=${sanitizeTerminalText(ev.runId)}`,
+    );
+  }
   return out.join('\n');
 }

@@ -1,0 +1,198 @@
+/**
+ * Persistence, idempotency, and audit-trail contracts.
+ *
+ * Kept decoupled from triage, policy, and HazelJS runtime code so storage can
+ * be swapped (in-memory SQLite for unit tests/demos, file-backed SQLite for
+ * durable local runs) without changing business logic.
+ */
+import type {
+  ActionType,
+  ApprovalStatus,
+  Category,
+  ExecutionStatus,
+  PolicyVerdict,
+  Urgency,
+} from '../types';
+
+/**
+ * Lifecycle state of an idempotent email-processing record.
+ *
+ *  - `processing`  : actively claimed; never treated as completed.
+ *  - `completed`   : terminal — action executed (simulated) cleanly.
+ *  - `rejected`    : terminal — human explicitly rejected approval.
+ *  - `blocked`     : terminal — blocked by policy with no allowed fallback.
+ *  - `failed`      : retryable — error, refused execution, or failed/timed-out approval.
+ *  - `interrupted` : retryable — recovered after an unexpected crash/restart mid-processing.
+ */
+export type ProcessingStatus =
+  | 'processing'
+  | 'completed'
+  | 'rejected'
+  | 'blocked'
+  | 'failed'
+  | 'interrupted';
+
+export interface ProcessingRecord {
+  idempotencyKey: string;
+  currentRunId: string;
+  emailId: string;
+  /** Redacted/masked sender metadata (never raw credentials or full body). */
+  senderRedacted: string;
+  /** Sanitized, truncated, secret-redacted subject preview. */
+  subjectRedacted: string;
+  /** SHA-256 hex digest of normalized email fields for traceability without storing body text. */
+  contentHash: string;
+  status: ProcessingStatus;
+  attemptCount: number;
+  category: Category | null;
+  urgency: Urgency | null;
+  proposedAction: string | null;
+  policyVerdict: PolicyVerdict | null;
+  finalAction: ActionType | null;
+  approvalStatus: ApprovalStatus | null;
+  executionStatus: ExecutionStatus | null;
+  /** Always true in Phase 2 (enforced at the persistence layer as well). */
+  simulated: true;
+  errorMessage: string | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+}
+
+export interface ClaimProcessingInput {
+  idempotencyKey: string;
+  runId: string;
+  emailId: string;
+  senderRedacted: string;
+  subjectRedacted: string;
+  contentHash: string;
+  /** When true, a previously `failed` or `interrupted` record may be atomically reclaimed. */
+  allowRetry?: boolean;
+}
+
+export type ClaimProcessingResult =
+  | {
+      outcome: 'claimed';
+      record: ProcessingRecord;
+      isRetry: boolean;
+      previousRunId?: string;
+    }
+  | {
+      outcome: 'duplicate';
+      record: ProcessingRecord;
+      retryable: boolean;
+      reason: string;
+    };
+
+export interface FinishProcessingInput {
+  idempotencyKey: string;
+  runId: string;
+  status: Exclude<ProcessingStatus, 'processing' | 'interrupted'>;
+  category?: Category | null;
+  urgency?: Urgency | null;
+  proposedAction?: string | null;
+  policyVerdict?: PolicyVerdict | null;
+  finalAction?: ActionType | null;
+  approvalStatus?: ApprovalStatus | null;
+  executionStatus?: ExecutionStatus | null;
+  errorMessage?: string | null;
+}
+
+export type AuditEventType =
+  | 'processing_started'
+  | 'retry_started'
+  | 'duplicate_detected'
+  | 'policy_decision_produced'
+  | 'processing_blocked'
+  | 'approval_required'
+  | 'approval_approved'
+  | 'approval_rejected'
+  | 'approval_failed'
+  | 'execution_attempted'
+  | 'execution_completed'
+  | 'execution_failed'
+  | 'recovery_performed';
+
+export interface AuditEvent {
+  id: number;
+  eventId: string;
+  timestamp: string;
+  idempotencyKey: string;
+  runId: string;
+  emailId: string;
+  attempt: number;
+  eventType: AuditEventType;
+  outcome: string | null;
+  /** Sanitized, secret-redacted structured context (never email bodies or credentials). */
+  details: Record<string, unknown>;
+}
+
+export interface AppendAuditEventInput {
+  idempotencyKey: string;
+  runId: string;
+  emailId: string;
+  attempt: number;
+  eventType: AuditEventType;
+  outcome?: string | null;
+  details?: Record<string, unknown>;
+}
+
+export interface AuditQueryFilter {
+  idempotencyKey?: string;
+  runId?: string;
+  emailId?: string;
+  eventType?: AuditEventType;
+  limit?: number;
+  /** Sort direction by event sequence ID (`'asc'` default, `'desc'` for most recent). */
+  order?: 'asc' | 'desc';
+}
+
+export interface RecoveryOptions {
+  /**
+   * Mark `processing` records whose `updatedAt` is at or before `now - staleAfterMs`
+   * as `interrupted`. Defaults to `0` (appropriate at fresh single-process startup).
+   */
+  staleAfterMs?: number;
+  /** Optional clock override for deterministic tests. */
+  now?: Date;
+}
+
+export interface RecoveryResult {
+  recoveredCount: number;
+  recoveredRecords: ProcessingRecord[];
+}
+
+/**
+ * Application persistence interface.
+ *
+ * Notice that audit events are intentionally append-only at the interface
+ * level: no update or delete methods are exposed.
+ */
+export interface MailOpsStore {
+  /** Atomically claim an idempotency key for processing, or report a duplicate. */
+  claimProcessing(input: ClaimProcessingInput): ClaimProcessingResult;
+
+  /** Transition an active `processing` record to its final outcome. */
+  finishProcessing(input: FinishProcessingInput): ProcessingRecord;
+
+  /** Look up a processing record by its stable idempotency key. */
+  getByIdempotencyKey(idempotencyKey: string): ProcessingRecord | undefined;
+
+  /** Look up a processing record by its current run ID. */
+  getByRunId(runId: string): ProcessingRecord | undefined;
+
+  /** List recent processing records (newest first). */
+  listRecords(filter?: { status?: ProcessingStatus; limit?: number }): ProcessingRecord[];
+
+  /** Append a sanitized audit event (append-only). */
+  appendAuditEvent(input: AppendAuditEventInput): AuditEvent;
+
+  /** Read audit events in chronological order (oldest first). */
+  listAuditEvents(filter?: AuditQueryFilter): AuditEvent[];
+
+  /** Recover stale in-flight `processing` records as `interrupted` (retryable). */
+  recoverInterruptedRuns(options?: RecoveryOptions): RecoveryResult;
+
+  /** Release underlying resources (file handles, SQLite connection). */
+  close(): void;
+}
