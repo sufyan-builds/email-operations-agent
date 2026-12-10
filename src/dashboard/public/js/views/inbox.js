@@ -8,10 +8,12 @@ import {
   formatCategory,
   formatConfidenceBand,
   formatDraftStatus,
+  formatEmailSummaryForUser,
   formatIntent,
   formatPolicyVerdict,
   formatPriority,
   formatRecommendedAction,
+  formatReviewNoteForUser,
 } from '../copy.js';
 import { clearNode, el, formatDateTime, formatShortDate, parseSender, svgIcon } from '../dom.js';
 import { buildHash, navigateTo, state } from '../state.js';
@@ -70,8 +72,8 @@ export async function selectInboxMessageInPlace(messageId) {
     clearNode(inboxDetailEl);
     inboxDetailEl.appendChild(
       emptyState({
-        title: 'Select a conversation',
-        description: 'Choose any message from the inbox list to read the thread and see Hazel’s recommendations.',
+        title: 'Choose an email to read',
+        description: 'Pick any sample email from the list to read it, see what Hazel noticed, and draft a reply.',
       }),
     );
   }
@@ -129,13 +131,16 @@ async function loadMessageDetail(messageId, detailPane) {
   // Header & Primary CTA
   let primaryCta;
   if (data.draft) {
+    const versionSuffix = data.draft.currentVersion > 1 ? ` (Version ${data.draft.currentVersion})` : '';
     primaryCta = el('button', {
       type: 'button',
       className: 'btn btn-primary btn-sm',
       text:
         data.draft.status === 'pending_review'
-          ? `Review Pending Draft (v${data.draft.currentVersion})`
-          : `Open Draft (${formatDraftStatus(data.draft.status).label})`,
+          ? `Review Suggested Reply${versionSuffix}`
+          : data.draft.status === 'approved'
+            ? 'View Approved Reply'
+            : `Open Reply (${formatDraftStatus(data.draft.status).label})`,
       on: {
         click: () =>
           navigateTo('drafts', {
@@ -145,39 +150,39 @@ async function loadMessageDetail(messageId, detailPane) {
       },
     });
   } else if (isSecurity) {
-    primaryCta = badge('Auto-drafting blocked for safety', 'danger', 'shield');
+    primaryCta = badge('Reply blocked for safety', 'danger', 'shield');
   } else {
     primaryCta = el('button', {
       type: 'button',
       className: 'btn btn-primary btn-sm',
-      text: 'Create Draft Reply',
+      text: 'Draft a Reply',
       on: {
         click: async (e) => {
           const btn = e.currentTarget;
           btn.disabled = true;
-          btn.textContent = 'Preparing draft…';
+          btn.textContent = 'Writing reply…';
           try {
             const out = await apiPost('/api/drafts/generate', { messageId: msg.id });
             if (out.outcome === 'created' || out.outcome === 'duplicate') {
               showFeedback(
                 'success',
-                'Draft created locally and queued for your approval. No email was sent.',
+                'Suggested reply is ready for your review. Approving saves it locally — no email is sent.',
               );
               navigateTo('drafts', {
                 draftId: out.bundle.draft.draftId,
                 draftStatus: out.bundle.draft.status,
               });
             } else if (out.outcome === 'review_required') {
-              showFeedback('warning', `Held back for human review: ${(out.reasons || []).join(' ')}`);
+              showFeedback('warning', `Held back for your review: ${(out.reasons || []).join(' ')}`);
               await loadMessageDetail(msg.id, detailPane);
             } else {
-              showFeedback('error', out.error || 'Could not create draft.');
+              showFeedback('error', out.error || 'Could not write a suggested reply.');
             }
           } catch (err) {
             showFeedback('error', err.message);
           } finally {
             btn.disabled = false;
-            btn.textContent = 'Create Draft Reply';
+            btn.textContent = 'Draft a Reply';
           }
         },
       },
@@ -210,13 +215,13 @@ async function loadMessageDetail(messageId, detailPane) {
   );
   card.appendChild(headerRow);
 
-  // Attachment metadata chips (never downloaded)
+  // Attachment chips (never downloaded)
   if ((msg.attachments || []).length > 0) {
     const attRow = el('div', { className: 'row-wrap' });
     for (const att of msg.attachments) {
       const kb = typeof att.size === 'number' ? `${Math.max(1, Math.round(att.size / 1024))} KB` : '';
       attRow.appendChild(
-        badge(`${att.filename}${kb ? ` (${kb})` : ''} • metadata only`, 'neutral', 'paperclip'),
+        badge(`${att.filename}${kb ? ` (${kb})` : ''} • file info only`, 'neutral', 'paperclip'),
       );
     }
     card.appendChild(attRow);
@@ -233,49 +238,58 @@ async function loadMessageDetail(messageId, detailPane) {
         el(
           'div',
           { className: 'alert-content' },
-          el('strong', { text: 'Suspicious instructions detected — automated actions blocked' }),
+          el('strong', { text: 'Suspicious instructions found — automatic replies blocked' }),
           el('span', {
-            text: 'Hazel flagged prompt-injection patterns in this message. Untrusted email text cannot override safety policies or generate automatic replies.',
+            text: 'This email appears to contain hidden commands trying to change how Hazel behaves. Hazel blocked automatic replies so you can inspect it safely.',
           }),
-          disclosure(`View detected safety signals (${warnings.length})`, [sigList]),
+          disclosure(`View technical safety details (${warnings.length})`, [sigList]),
         ),
       ),
     );
   }
 
   // Calm Hazel Summary Callout
-  const summaryBox = el('section', { className: 'summary-callout', attrs: { 'aria-label': 'Hazel recommendation' } });
+  const summaryBox = el('section', { className: 'summary-callout', attrs: { 'aria-label': 'What Hazel found' } });
   const pillRow = el('div', { className: 'row-wrap' });
   if (result) {
     const prio = formatPriority(result.priority);
     const act = formatRecommendedAction(result.suggestedNextAction);
     const conf = formatConfidenceBand(result.confidence, intel.reviewRequired);
     pillRow.appendChild(badge(formatCategory(result.category), 'brand'));
-    pillRow.appendChild(badge(prio.label, prio.tone));
+    if (result.priority === 'critical' || result.priority === 'high') {
+      pillRow.appendChild(badge(prio.label, prio.tone));
+    }
     pillRow.appendChild(badge(formatIntent(result.intent), 'neutral'));
     pillRow.appendChild(badge(act.label, act.tone));
-    pillRow.appendChild(badge(conf.label, conf.tone));
+    if (conf.tone === 'attention') {
+      pillRow.appendChild(badge(conf.label, conf.tone));
+    }
   } else {
-    pillRow.appendChild(badge('Needs human review', 'attention'));
+    pillRow.appendChild(badge('Needs your review', 'attention'));
   }
 
   summaryBox.appendChild(
     el(
       'div',
       { className: 'row-between' },
-      el('strong', { text: 'Hazel’s take' }),
-      el('span', { className: 'priority-row-meta', text: 'Advisory only — you decide what happens next' }),
+      el('strong', { text: 'What Hazel found' }),
+      el('span', { className: 'priority-row-meta', text: 'Suggestion only — you decide what to do' }),
     ),
   );
   summaryBox.appendChild(pillRow);
   summaryBox.appendChild(
     el('div', {
-      text: result ? result.summary : (intel.reviewReasons || []).join(' ') || 'Requires direct human review.',
+      text: isSecurity
+        ? formatEmailSummaryForUser('', true)
+        : result
+          ? result.summary
+          : (intel.reviewReasons || []).map(formatReviewNoteForUser).filter(Boolean).join(' ') ||
+            'Please read this email directly before taking action.',
     }),
   );
 
   if (result && result.priorityReason) {
-    summaryBox.appendChild(el('div', { className: 'priority-row-meta', text: `Why: ${result.priorityReason}` }));
+    summaryBox.appendChild(el('div', { className: 'priority-row-meta', text: `Why it matters: ${result.priorityReason}` }));
   }
 
   const missingItems = [
@@ -287,7 +301,7 @@ async function loadMessageDetail(messageId, detailPane) {
     const ul = el('ul', {});
     for (const m of missingItems) ul.appendChild(el('li', { text: m }));
     summaryBox.appendChild(
-      el('div', { className: 'checklist-callout' }, el('strong', { text: 'Missing context to confirm' }), ul),
+      el('div', { className: 'checklist-callout' }, el('strong', { text: 'Details to check before replying' }), ul),
     );
   }
   card.appendChild(summaryBox);
@@ -301,9 +315,9 @@ async function loadMessageDetail(messageId, detailPane) {
       { className: 'row-between' },
       el('h4', {
         className: 'card-title',
-        text: threadMsgs.length > 1 ? `Conversation thread (${threadMsgs.length} messages)` : 'Message',
+        text: threadMsgs.length > 1 ? `Conversation (${threadMsgs.length} messages)` : 'Email message',
       }),
-      el('span', { className: 'priority-row-meta', text: 'Read-only simulated mailbox content' }),
+      el('span', { className: 'priority-row-meta', text: 'Sample email • Read-only' }),
     ),
   );
 
@@ -332,10 +346,10 @@ async function loadMessageDetail(messageId, detailPane) {
   }
   card.appendChild(threadSection);
 
-  // Collapsed Technical Details (internal identifiers & policy verdict)
+  // Collapsed Advanced Details (internal identifiers & safety check code)
   const policyInfo = formatPolicyVerdict(data.policyPreview?.verdict);
   card.appendChild(
-    disclosure('Technical details', [
+    disclosure('Advanced details', [
       el(
         'dl',
         { className: 'meta-dl' },
@@ -343,14 +357,14 @@ async function loadMessageDetail(messageId, detailPane) {
         el('dd', { className: 'mono', text: msg.id }),
         el('dt', { text: 'Thread ID' }),
         el('dd', { className: 'mono', text: msg.threadId }),
-        el('dt', { text: 'Content format' }),
-        el('dd', { text: `${msg.bodyFormat}${msg.bodyTruncated ? ' (truncated to safe limit)' : ''}` }),
-        el('dt', { text: 'Safety policy check' }),
+        el('dt', { text: 'Message format' }),
+        el('dd', { text: `${msg.bodyFormat}${msg.bodyTruncated ? ' (shortened to safe limit)' : ''}` }),
+        el('dt', { text: 'Safety check' }),
         el('dd', {}, badge(policyInfo.label, policyInfo.tone), ' ', el('span', { className: 'mono', text: `(${data.policyPreview?.verdict || 'unknown'})` })),
-        el('dt', { text: 'Policy explanation' }),
+        el('dt', { text: 'Safety note' }),
         el('dd', { text: data.policyPreview?.reason || '—' }),
-        el('dt', { text: 'SQLite sync status' }),
-        el('dd', { text: data.processingRecord ? data.processingRecord.status : 'Not synced yet' }),
+        el('dt', { text: 'Local record' }),
+        el('dd', { text: data.processingRecord ? data.processingRecord.status : 'Not checked yet' }),
       ),
     ]),
   );
@@ -381,9 +395,9 @@ export async function renderInbox(container, ctx, targetMessageId = null) {
     id: 'inbox-search',
     type: 'search',
     className: 'input search-input',
-    placeholder: 'Search conversations, senders, or topics…',
+    placeholder: 'Search emails, people, or topics…',
     value: state.inboxFilter.q,
-    attrs: { 'aria-label': 'Search inbox conversations' },
+    attrs: { 'aria-label': 'Search sample emails' },
   });
 
   let searchTimer = null;
@@ -398,8 +412,8 @@ export async function renderInbox(container, ctx, targetMessageId = null) {
   const quickTabs = [
     { key: 'all', label: 'All' },
     { key: 'attention', label: 'Needs Attention' },
-    { key: 'reply', label: 'Replies Suggested' },
-    { key: 'security', label: 'Security Warnings' },
+    { key: 'reply', label: 'Needs Reply' },
+    { key: 'security', label: 'Safety Warnings' },
   ];
 
   const segmented = el(
@@ -482,7 +496,7 @@ export async function renderInbox(container, ctx, targetMessageId = null) {
     segmented,
     catSelect,
     prioSelect,
-    badge(`${items.length} ${items.length === 1 ? 'conversation' : 'conversations'} • Read-only`, 'neutral'),
+    badge(`${items.length} sample ${items.length === 1 ? 'email' : 'emails'}`, 'neutral'),
   );
   root.appendChild(toolbar);
 
@@ -492,13 +506,13 @@ export async function renderInbox(container, ctx, targetMessageId = null) {
     inboxDetailEl = null;
     root.appendChild(
       emptyState({
-        title: 'No matching conversations',
-        description: 'Try clearing your search or switching back to all inbox conversations.',
+        title: 'No matching emails',
+        description: 'No sample emails match your current search or filter. Clear your filters to see everything.',
         actions: [
           el('button', {
             type: 'button',
             className: 'btn btn-secondary btn-sm',
-            text: 'Reset filters',
+            text: 'Show all emails',
             on: {
               click: () => {
                 state.inboxFilter = { q: '', quick: 'all', category: 'all', priority: 'all' };
@@ -540,7 +554,7 @@ export async function renderInbox(container, ctx, targetMessageId = null) {
     const pillLine = el('div', { className: 'row-wrap' });
     pillLine.appendChild(badge(formatCategory(item.ai.category), 'neutral'));
     if (isSecurity) {
-      pillLine.appendChild(badge('Security warning', 'danger', 'shield'));
+      pillLine.appendChild(badge('Safety warning', 'danger', 'shield'));
     } else if (item.ai.priority === 'critical' || item.ai.priority === 'high') {
       pillLine.appendChild(badge(prio.label, prio.tone));
     }
@@ -577,7 +591,10 @@ export async function renderInbox(container, ctx, targetMessageId = null) {
         el('span', { text: formatShortDate(item.receivedAt) }),
       ),
       el('div', { className: 'queue-item-subject', text: item.subject }),
-      el('div', { className: 'queue-item-preview', text: item.ai.summary || item.preview }),
+      el('div', {
+        className: 'queue-item-preview',
+        text: formatEmailSummaryForUser(item.ai.summary || item.preview, isSecurity),
+      }),
       pillLine,
     );
     queuePanel.appendChild(rowBtn);

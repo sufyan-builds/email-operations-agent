@@ -30,17 +30,18 @@ const HUMAN_DECISION_EVENTS = new Set([
 ]);
 
 const SCOPE_TABS = [
-  { key: 'all', label: 'All Events' },
-  { key: 'errors', label: 'Errors & Blocks' },
-  { key: 'draft', label: 'Drafts' },
-  { key: 'approval', label: 'Approvals' },
-  { key: 'ai', label: 'AI Analysis' },
-  { key: 'mailbox', label: 'Mailbox Sync' },
-  { key: 'policy', label: 'Safety Policy' },
+  { key: 'all', label: 'All' },
+  { key: 'errors', label: 'Blocked & Errors' },
+  { key: 'draft', label: 'Replies' },
+  { key: 'approval', label: 'Decisions' },
+  { key: 'ai', label: 'Reading Emails' },
+  { key: 'mailbox', label: 'Inbox Sync' },
+  { key: 'policy', label: 'Safety Rules' },
 ];
 
 export async function renderSecurity(container, ctx) {
-  const [allData, scopedData] = await Promise.all([
+  const [settingsData, allData, scopedData] = await Promise.all([
+    apiGet('/api/settings'),
     apiGet('/api/audit-logs?scope=all&limit=500'),
     state.auditScope === 'all'
       ? Promise.resolve(null)
@@ -57,18 +58,61 @@ export async function renderSecurity(container, ctx) {
   clearNode(container);
   const root = el('div', { className: 'stack' });
 
-  // Privacy / redaction guarantee banner
+  // Plain-language protection & connection overview
+  const isPractice = !settingsData.realIntegrationsConnected;
   root.appendChild(
     el(
-      'div',
-      { className: 'alert alert-info' },
+      'section',
+      { className: 'card stack-sm', attrs: { 'aria-label': 'Current protections' } },
       el(
         'div',
-        { className: 'alert-content' },
-        el('strong', { text: 'Sanitized local audit trail' }),
-        el('span', {
-          text: 'Hazel records operational decisions and safety blocks in local SQLite. API keys, OAuth tokens, passwords, raw email bodies, and draft reply text are never stored here.',
+        {},
+        el('h3', { className: 'card-title', text: 'How Hazel protects you right now' }),
+        el('p', {
+          className: 'card-sub',
+          text: 'Every safety guardrail below runs on this computer. Passwords, private keys, and full email or reply text are never saved in this log.',
         }),
+      ),
+      el(
+        'div',
+        { className: 'protection-grid' },
+        el(
+          'div',
+          { className: 'protection-item' },
+          el('span', { className: 'protection-item-label', text: 'Email sending' }),
+          el('div', {}, badge('Turned off', 'positive')),
+          el('span', { className: 'protection-item-note', text: 'Hazel never sends emails automatically.' }),
+        ),
+        el(
+          'div',
+          { className: 'protection-item' },
+          el('span', { className: 'protection-item-label', text: 'Gmail account' }),
+          el(
+            'div',
+            {},
+            badge(isPractice ? 'Not connected' : 'Connected (read-only)', isPractice ? 'attention' : 'positive'),
+          ),
+          el('span', {
+            className: 'protection-item-note',
+            text: isPractice
+              ? 'Using offline sample emails only.'
+              : 'Read-only access with human approval required.',
+          }),
+        ),
+        el(
+          'div',
+          { className: 'protection-item' },
+          el('span', { className: 'protection-item-label', text: 'Suspicious command filter' }),
+          el('div', {}, badge('Active', 'positive')),
+          el('span', { className: 'protection-item-note', text: 'Blocks hidden instructions inside emails.' }),
+        ),
+        el(
+          'div',
+          { className: 'protection-item' },
+          el('span', { className: 'protection-item-label', text: 'Private activity log' }),
+          el('div', {}, badge('Local only', 'positive')),
+          el('span', { className: 'protection-item-note', text: 'Sensitive details are stripped automatically.' }),
+        ),
       ),
     ),
   );
@@ -77,7 +121,7 @@ export async function renderSecurity(container, ctx) {
   root.appendChild(
     el(
       'section',
-      { className: 'summary-strip', attrs: { 'aria-label': 'Security summary' } },
+      { className: 'summary-strip', attrs: { 'aria-label': 'Safety check summary' } },
       el(
         'button',
         {
@@ -90,9 +134,9 @@ export async function renderSecurity(container, ctx) {
             },
           },
         },
-        el('span', { className: 'summary-tile-label', text: 'Safety Blocks & Errors' }),
+        el('span', { className: 'summary-tile-label', text: 'Blocked for Safety' }),
         el('span', { className: 'summary-tile-value', text: String(blockCount) }),
-        el('span', { className: 'summary-tile-note', text: 'Blocked injections, policy stops, errors' }),
+        el('span', { className: 'summary-tile-note', text: 'Suspicious commands or errors stopped' }),
       ),
       el(
         'button',
@@ -106,9 +150,9 @@ export async function renderSecurity(container, ctx) {
             },
           },
         },
-        el('span', { className: 'summary-tile-label', text: 'Flagged for Review' }),
+        el('span', { className: 'summary-tile-label', text: 'Held for Your Review' }),
         el('span', { className: 'summary-tile-value', text: String(heldCount) }),
-        el('span', { className: 'summary-tile-note', text: 'Low-confidence or held drafts' }),
+        el('span', { className: 'summary-tile-note', text: 'Uncertain or held-back items' }),
       ),
       el(
         'button',
@@ -122,9 +166,9 @@ export async function renderSecurity(container, ctx) {
             },
           },
         },
-        el('span', { className: 'summary-tile-label', text: 'Human Decisions Logged' }),
+        el('span', { className: 'summary-tile-label', text: 'Your Decisions' }),
         el('span', { className: 'summary-tile-value', text: String(decisionCount) }),
-        el('span', { className: 'summary-tile-note', text: 'Explicit approvals, rejections, revisions' }),
+        el('span', { className: 'summary-tile-note', text: 'Approvals, rejections, and changes' }),
       ),
       el(
         'button',
@@ -138,9 +182,9 @@ export async function renderSecurity(container, ctx) {
             },
           },
         },
-        el('span', { className: 'summary-tile-label', text: 'Total Audit Events' }),
+        el('span', { className: 'summary-tile-label', text: 'Total Checks Logged' }),
         el('span', { className: 'summary-tile-value', text: String(allEvents.length) }),
-        el('span', { className: 'summary-tile-note', text: 'Append-only local SQLite log' }),
+        el('span', { className: 'summary-tile-note', text: 'Saved locally on this computer' }),
       ),
     ),
   );
@@ -152,7 +196,7 @@ export async function renderSecurity(container, ctx) {
       { className: 'row-between' },
       el(
         'div',
-        { className: 'segmented', attrs: { role: 'group', 'aria-label': 'Filter audit log scope' } },
+        { className: 'segmented', attrs: { role: 'group', 'aria-label': 'Filter activity details' } },
         ...SCOPE_TABS.map((t) =>
           el('button', {
             type: 'button',
@@ -168,25 +212,25 @@ export async function renderSecurity(container, ctx) {
           }),
         ),
       ),
-      badge(`Showing ${visibleEvents.length} ${visibleEvents.length === 1 ? 'event' : 'events'}`, 'neutral'),
+      badge(`Showing ${visibleEvents.length} ${visibleEvents.length === 1 ? 'record' : 'records'}`, 'neutral'),
     ),
   );
 
   if (visibleEvents.length === 0) {
     root.appendChild(
       emptyState({
-        title: allEvents.length === 0 ? 'No audit events recorded yet' : 'No events in this scope',
+        title: allEvents.length === 0 ? 'No safety checks recorded yet' : 'No matching records in this filter',
         description:
           allEvents.length === 0
-            ? 'Sync the sample inbox or generate and review drafts to see safety checks and local audit entries here.'
-            : 'Switch back to All Events to view the complete local audit history.',
+            ? 'Prepare suggested replies or review a reply to see safety checks and decisions recorded here.'
+            : 'Switch back to All to see every safety check saved on this computer.',
         actions:
           state.auditScope !== 'all'
             ? [
                 el('button', {
                   type: 'button',
                   className: 'btn btn-secondary btn-sm',
-                  text: 'Show all events',
+                  text: 'Show all records',
                   on: {
                     click: () => {
                       state.auditScope = 'all';
@@ -206,8 +250,7 @@ export async function renderSecurity(container, ctx) {
   for (const ev of visibleEvents) {
     const info = formatAuditEvent(ev.eventType);
     const contextBits = [];
-    if (ev.emailId) contextBits.push(`Message: ${ev.emailId}`);
-    if (ev.details && typeof ev.details.actor === 'string') contextBits.push(`Actor: ${ev.details.actor}`);
+    if (ev.details && typeof ev.details.actor === 'string') contextBits.push(`By: ${ev.details.actor}`);
     if (ev.details && typeof ev.details.reason === 'string') contextBits.push(ev.details.reason);
 
     list.appendChild(
@@ -217,21 +260,18 @@ export async function renderSecurity(container, ctx) {
         el(
           'div',
           { className: 'feed-row-top' },
-          el(
-            'div',
-            { className: 'row-wrap' },
-            badge(info.title, info.tone),
-            el('span', { className: 'priority-row-meta mono', text: ev.eventType }),
-          ),
+          el('div', { className: 'row-wrap' }, badge(info.title, info.tone)),
           el('span', { className: 'priority-row-meta', text: formatDateTime(ev.timestamp || ev.createdAt) }),
         ),
         contextBits.length > 0
           ? el('div', { className: 'priority-row-meta', text: contextBits.join(' • ') })
           : null,
-        disclosure('Technical details (sanitized metadata)', [
+        disclosure('Advanced activity details', [
           el(
             'dl',
             { className: 'meta-dl' },
+            el('dt', { text: 'Event type' }),
+            el('dd', { className: 'mono', text: ev.eventType }),
             el('dt', { text: 'Event ID' }),
             el('dd', { className: 'mono', text: String(ev.id) }),
             el('dt', { text: 'Run ID' }),

@@ -68,8 +68,8 @@ export async function selectDraftInPlace(draftId) {
     clearNode(draftsDetailEl);
     draftsDetailEl.appendChild(
       emptyState({
-        title: 'Select a draft to review',
-        description: 'Open any draft from the queue to inspect the original email, proposed reply, and approval controls.',
+        title: 'Choose a suggested reply',
+        description: 'Pick any reply from the list to compare it with the original email and decide what to do.',
       }),
     );
   }
@@ -115,7 +115,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
     el('button', {
       type: 'button',
       className: 'btn btn-ghost btn-xs mobile-back-btn',
-      text: '← Back to Draft Queue',
+      text: '← Back to Replies',
       on: {
         click: () => {
           state.mobileDetailOpen = false;
@@ -125,7 +125,25 @@ async function loadDraftReviewStudio(draftId, detailPane) {
     }),
   );
 
-  // Studio Header
+  // Studio Header (clean, focused status pills — technical details stay below)
+  const headerPills = [badge(statusInfo.label, statusInfo.tone)];
+  if (bundle.versions.length > 1) {
+    headerPills.push(badge(`Version ${ver.versionNumber} of ${bundle.versions.length}`, 'neutral'));
+  }
+  if (draft.status === 'approved' && extSync.status !== 'local_only') {
+    headerPills.push(badge(extSyncInfo.label, extSyncInfo.tone));
+  } else if (draft.status !== 'approved') {
+    headerPills.push(badge('Never sent automatically', 'info'));
+  }
+  headerPills.push(
+    ver.validationPassed
+      ? badge('Safety check passed', 'positive', 'check')
+      : badge('Needs attention', 'danger', 'alert'),
+  );
+  if (confBand.tone === 'attention') {
+    headerPills.push(badge(confBand.label, confBand.tone));
+  }
+
   studio.appendChild(
     el(
       'div',
@@ -134,24 +152,13 @@ async function loadDraftReviewStudio(draftId, detailPane) {
         'div',
         { className: 'stack-sm' },
         el('h3', { className: 'card-title', text: ver.subject }),
-        el(
-          'div',
-          { className: 'row-wrap' },
-          badge(statusInfo.label, statusInfo.tone),
-          badge(`Version ${ver.versionNumber} of ${bundle.versions.length}`, 'neutral'),
-          badge(extSyncInfo.label, extSyncInfo.tone),
-          badge('Never Sent Automatically', 'info'),
-          ver.validationPassed
-            ? badge('Safety checks passed', 'positive', 'check')
-            : badge('Validation warnings', 'danger', 'alert'),
-          badge(confBand.label, confBand.tone),
-        ),
+        el('div', { className: 'row-wrap' }, ...headerPills),
       ),
       data.sourceEmail
         ? el('button', {
             type: 'button',
             className: 'btn btn-ghost btn-xs',
-            text: 'View in Inbox →',
+            text: 'Open Original Email →',
             on: { click: () => navigateTo('inbox', { messageId: data.sourceEmail.id }) },
           })
         : null,
@@ -235,7 +242,9 @@ async function loadDraftReviewStudio(draftId, detailPane) {
     el(
       'div',
       { className: 'row-between' },
-      el('strong', { text: `Proposed reply (Version ${ver.versionNumber})` }),
+      el('strong', {
+        text: bundle.versions.length > 1 ? `Suggested reply (Version ${ver.versionNumber})` : 'Suggested reply',
+      }),
       el('span', { className: 'priority-row-meta', text: formatDateTime(ver.createdAt) }),
     ),
   );
@@ -253,7 +262,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
 
   if (ver.explanation) {
     replyPanel.appendChild(
-      el('div', { className: 'priority-row-meta', text: `Why Hazel suggested this: ${ver.explanation}` }),
+      el('div', { className: 'priority-row-meta', text: `Why Hazel wrote this: ${ver.explanation}` }),
     );
   }
 
@@ -261,7 +270,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
     replyPanel.appendChild(
       el('div', {
         className: 'alert alert-info',
-        text: `Revised per your instruction: “${ver.revisionInstruction}”`,
+        text: `Updated based on your note: “${ver.revisionInstruction}”`,
       }),
     );
   }
@@ -270,7 +279,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
     const ul = el('ul', {});
     for (const item of ver.missingInformation) ul.appendChild(el('li', { text: item }));
     replyPanel.appendChild(
-      el('div', { className: 'checklist-callout' }, el('strong', { text: 'Check before approving' }), ul),
+      el('div', { className: 'checklist-callout' }, el('strong', { text: 'Double-check before approving' }), ul),
     );
   }
 
@@ -282,7 +291,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
       el(
         'div',
         { className: 'alert alert-error', attrs: { role: 'alert' } },
-        el('div', { className: 'alert-content' }, el('strong', { text: 'Safety or validation issue' }), ul),
+        el('div', { className: 'alert-content' }, el('strong', { text: 'Needs attention before approving' }), ul),
       ),
     );
   }
@@ -316,7 +325,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
         el(
           'div',
           { className: 'row-wrap' },
-          el('span', { className: 'priority-row-meta', text: 'Reviewing as' }),
+          el('span', { className: 'priority-row-meta', text: 'Your name:' }),
           el('strong', { text: state.reviewerName }),
         ),
       );
@@ -339,9 +348,9 @@ async function loadDraftReviewStudio(draftId, detailPane) {
         id: 'draft-reviewer-input',
         type: 'text',
         className: 'input',
-        placeholder: 'Your name (e.g. Sufyan)',
+        placeholder: 'e.g. Sufyan',
         value: state.reviewerName,
-        attrs: { 'aria-label': 'Human reviewer name' },
+        attrs: { 'aria-label': 'Your name for approval history' },
       });
       const saveBtn = el('button', {
         type: 'button',
@@ -365,13 +374,13 @@ async function loadDraftReviewStudio(draftId, detailPane) {
         el(
           'div',
           { className: 'row-wrap' },
-          el('label', { attrs: { for: 'draft-reviewer-input' }, text: 'Reviewing as:' }),
+          el('label', { attrs: { for: 'draft-reviewer-input' }, text: 'Your name:' }),
           reviewerInputEl,
           saveBtn,
         ),
       );
       reviewerStrip.appendChild(
-        el('span', { className: 'priority-row-meta', text: 'Human name required for audit trail' }),
+        el('span', { className: 'priority-row-meta', text: 'Saved with your decision in History' }),
       );
     }
   };
@@ -437,11 +446,11 @@ async function loadDraftReviewStudio(draftId, detailPane) {
     ),
   );
 
-  revisionDrawer.appendChild(el('strong', { text: 'Request a revised version' }));
+  revisionDrawer.appendChild(el('strong', { text: 'Tell Hazel what to change' }));
   revisionDrawer.appendChild(
     el('p', {
       className: 'card-sub',
-      text: 'Previous versions are preserved intact. The revised draft returns to pending review and still requires explicit approval.',
+      text: 'Your previous version stays safely saved in history. The updated reply will come back here for your review before it can be approved.',
     }),
   );
   revisionDrawer.appendChild(chipsRow);
@@ -453,20 +462,20 @@ async function loadDraftReviewStudio(draftId, detailPane) {
       el('button', {
         type: 'button',
         className: 'btn btn-primary btn-sm',
-        text: `Generate Revised Version (v${draft.currentVersion + 1})`,
+        text: `Write Updated Reply (Version ${draft.currentVersion + 1})`,
         on: {
           click: async (e) => {
             const actor = resolveValidatedActor();
             if (!actor) return;
             const instructions = revTextarea.value.trim();
             if (instructions.length < 3) {
-              setInlineError('Please enter brief revision instructions (at least 3 characters).');
+              setInlineError('Please tell Hazel briefly what to change (at least 3 characters).');
               revTextarea.focus();
               return;
             }
             const btn = e.currentTarget;
             btn.disabled = true;
-            btn.textContent = 'Generating revision…';
+            btn.textContent = 'Writing updated reply…';
             try {
               const res = await apiPost(`/api/drafts/${encodeURIComponent(draft.draftId)}/revise`, {
                 versionNumber: ver.versionNumber,
@@ -479,8 +488,8 @@ async function loadDraftReviewStudio(draftId, detailPane) {
               showFeedback(
                 'success',
                 nextVer
-                  ? `Created Version ${nextVer} based on your instructions. Version ${ver.versionNumber} remains preserved in history.`
-                  : 'Revision request recorded.',
+                  ? `Updated reply ready (Version ${nextVer}). Version ${ver.versionNumber} is kept safely in history.`
+                  : 'Your change request was saved.',
               );
               state.draftStatusFilter = 'pending_review';
               state.selectedDraftId = draft.draftId;
@@ -490,7 +499,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
               setInlineError(err.message);
             } finally {
               btn.disabled = false;
-              btn.textContent = `Generate Revised Version (v${draft.currentVersion + 1})`;
+              btn.textContent = `Write Updated Reply (Version ${draft.currentVersion + 1})`;
             }
           },
         },
@@ -509,10 +518,10 @@ async function loadDraftReviewStudio(draftId, detailPane) {
   const rejectTextarea = el('textarea', {
     id: 'reject-reason-input',
     className: 'textarea',
-    placeholder: 'Optional reason for rejecting this draft (recorded in local Activity history)…',
+    placeholder: 'Optional note on why you rejected this reply (saved in History)…',
     attrs: { 'aria-label': 'Rejection reason (optional)' },
   });
-  rejectDrawer.appendChild(el('strong', { text: 'Reject this draft' }));
+  rejectDrawer.appendChild(el('strong', { text: 'Reject this reply' }));
   rejectDrawer.appendChild(rejectTextarea);
   rejectDrawer.appendChild(
     el(
@@ -521,7 +530,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
       el('button', {
         type: 'button',
         className: 'btn btn-danger-outline btn-sm',
-        text: 'Confirm Rejection',
+        text: 'Reject Reply',
         on: {
           click: async (e) => {
             const actor = resolveValidatedActor();
@@ -537,7 +546,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
                 actor,
                 ...(reason ? { reason } : {}),
               });
-              showFeedback('warning', `Rejected Version ${ver.versionNumber}. Recorded permanently in Activity.`);
+              showFeedback('warning', `Reply rejected (Version ${ver.versionNumber}). Saved in your History.`);
               state.draftStatusFilter = 'rejected';
               state.selectedDraftId = draft.draftId;
               window.history.replaceState(null, '', buildHash('drafts', draft.draftId));
@@ -546,7 +555,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
               setInlineError(err.message);
             } finally {
               btn.disabled = false;
-              btn.textContent = 'Confirm Rejection';
+              btn.textContent = 'Reject Reply';
             }
           },
         },
@@ -567,7 +576,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
       type: 'button',
       className: 'btn btn-primary',
       disabled: blocked,
-      text: `Approve Reply (v${ver.versionNumber})`,
+      text: bundle.versions.length > 1 ? `Approve Version ${ver.versionNumber}` : 'Approve This Reply',
       on: {
         click: () => {
           const actor = resolveValidatedActor();
@@ -588,7 +597,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
                 closeApprovalModal();
                 showFeedback(
                   'success',
-                  `Approved Version ${ver.versionNumber} locally as ${actor}. Saved to local history — no email was sent.`,
+                  `Approved and saved locally by ${actor} (Version ${ver.versionNumber}). No email was sent and nothing was added to Gmail.`,
                 );
                 state.draftStatusFilter = 'approved';
                 state.selectedDraftId = draft.draftId;
@@ -605,7 +614,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
                   });
                   showFeedback(
                     'warning',
-                    'This draft changed before your approval was saved. Reload and review the latest version before approving.',
+                    'This reply changed before your approval could be saved. Reload and review the latest version first.',
                     reloadBtn,
                   );
                 } else {
@@ -621,7 +630,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
     const reviseToggle = el('button', {
       type: 'button',
       className: 'btn btn-secondary',
-      text: 'Request Revision',
+      text: 'Ask for Changes',
       on: {
         click: () => {
           rejectDrawer.classList.add('hidden');
@@ -656,18 +665,18 @@ async function loadDraftReviewStudio(draftId, detailPane) {
           : 'alert alert-success';
     const syncHeading =
       extSync.status === 'gmail_draft_created'
-        ? `Version ${draft.approvedVersion} approved — Gmail draft created (not sent)`
+        ? `Approved (Version ${draft.approvedVersion}) — saved as a Gmail draft, not sent`
         : extSync.status === 'sync_failed'
-          ? `Version ${draft.approvedVersion} approved locally — Gmail draft sync failed`
+          ? `Approved locally (Version ${draft.approvedVersion}) — could not save to Gmail`
           : extSync.status === 'sync_uncertain'
-            ? `Version ${draft.approvedVersion} approved locally — Gmail draft sync unconfirmed`
-            : `Version ${draft.approvedVersion} approved locally (not in Gmail, not sent)`;
+            ? `Approved locally (Version ${draft.approvedVersion}) — Gmail draft status unconfirmed`
+            : `Approved and saved locally (not sent)`;
     const syncDetail =
       extSync.status === 'gmail_draft_created'
-        ? `External Gmail draft ID: ${extSync.externalDraftId}. Emails are never sent automatically.`
+        ? `Saved in your Gmail Drafts folder (ID: ${extSync.externalDraftId}). Hazel never sends emails automatically.`
         : extSync.status === 'sync_failed' || extSync.status === 'sync_uncertain'
-          ? extSync.lastErrorMessage || 'Reconcile or retry synchronization when a live Gmail connection is active.'
-          : 'Approved locally in SQLite only — this is NOT a Gmail draft yet and will never be sent automatically. Creating a revision produces a new unapproved version.';
+          ? extSync.lastErrorMessage || 'You can check or retry saving to Gmail once a live account is connected.'
+          : 'This reply is saved on this computer only. It has not been added to Gmail and no email has been sent. If you want edits, write a new version to review and approve.';
     decisionBar.appendChild(
       el(
         'div',
@@ -681,7 +690,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
         el('button', {
           type: 'button',
           className: 'btn btn-secondary btn-sm',
-          text: `Create Revised Version (v${draft.currentVersion + 1})`,
+          text: `Write New Version (Version ${draft.currentVersion + 1})`,
           on: {
             click: () => {
               revisionDrawer.classList.toggle('hidden');
@@ -700,21 +709,21 @@ async function loadDraftReviewStudio(draftId, detailPane) {
         el(
           'div',
           { className: 'alert-content' },
-          el('strong', { text: 'Revision requested — ready to generate next version' }),
-          el('span', { text: 'Generate the next draft version using your recorded revision instructions.' }),
+          el('strong', { text: 'Changes requested — ready to write an updated reply' }),
+          el('span', { text: 'Hazel will create a new version based on your instructions so you can review it.' }),
         ),
         el('button', {
           type: 'button',
           className: 'btn btn-primary btn-sm',
-          text: `Generate Version ${draft.currentVersion + 1}`,
+          text: `Write Version ${draft.currentVersion + 1}`,
           on: {
             click: async (e) => {
               const btn = e.currentTarget;
               btn.disabled = true;
-              btn.textContent = 'Generating…';
+              btn.textContent = 'Writing…';
               try {
                 await apiPost(`/api/drafts/${encodeURIComponent(draft.draftId)}/generate-revision`, {});
-                showFeedback('success', `Generated Version ${draft.currentVersion + 1} for your review.`);
+                showFeedback('success', `Version ${draft.currentVersion + 1} is ready for your review.`);
                 state.draftStatusFilter = 'pending_review';
                 state.selectedDraftId = draft.draftId;
                 window.history.replaceState(null, '', buildHash('drafts', draft.draftId));
@@ -723,7 +732,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
                 setInlineError(err.message);
               } finally {
                 btn.disabled = false;
-                btn.textContent = `Generate Version ${draft.currentVersion + 1}`;
+                btn.textContent = `Write Version ${draft.currentVersion + 1}`;
               }
             },
           },
@@ -737,7 +746,7 @@ async function loadDraftReviewStudio(draftId, detailPane) {
         { className: 'alert alert-info' },
         el('div', {
           className: 'alert-content',
-          text: `This draft is ${statusInfo.label.toLowerCase()} and preserved in read-only local history.`,
+          text: `This reply is marked as "${statusInfo.label.toLowerCase()}" and kept in your read-only History.`,
         }),
       ),
     );
@@ -761,19 +770,19 @@ async function loadDraftReviewStudio(draftId, detailPane) {
             { className: 'row-wrap' },
             el('strong', { text: `Version ${v.versionNumber}` }),
             badge(vs.label, vs.tone),
-            v.versionNumber === draft.approvedVersion ? badge('Immutable approved snapshot', 'positive') : null,
+            v.versionNumber === draft.approvedVersion ? badge('Locked approved version', 'positive') : null,
           ),
           el('span', { className: 'priority-row-meta', text: formatDateTime(v.createdAt) }),
         ),
         v.revisionInstruction
-          ? el('div', { className: 'priority-row-meta', text: `Instruction: “${v.revisionInstruction}”` })
+          ? el('div', { className: 'priority-row-meta', text: `Your note: “${v.revisionInstruction}”` })
           : null,
         el('div', { className: 'prose-box', text: v.body }),
       );
     });
   studio.appendChild(
     disclosure(
-      `Version history (${bundle.versions.length} ${bundle.versions.length === 1 ? 'version' : 'versions'} preserved)`,
+      `Version history (${bundle.versions.length} ${bundle.versions.length === 1 ? 'version' : 'versions'} saved)`,
       versionCards,
     ),
   );
@@ -794,12 +803,12 @@ async function loadDraftReviewStudio(draftId, detailPane) {
         dec.reason ? el('div', { className: 'priority-row-meta', text: `Note: ${dec.reason}` }) : null,
       );
     });
-    studio.appendChild(disclosure(`Decision history (${bundle.decisions.length})`, decisionRows));
+    studio.appendChild(disclosure(`Past decisions (${bundle.decisions.length})`, decisionRows));
   }
 
-  // Collapsed Technical & Verification Details
+  // Collapsed Advanced & Verification Details
   studio.appendChild(
-    disclosure('Technical & verification details', [
+    disclosure('Advanced & verification details', [
       el(
         'dl',
         { className: 'meta-dl' },
@@ -807,9 +816,11 @@ async function loadDraftReviewStudio(draftId, detailPane) {
         el('dd', { className: 'mono', text: draft.draftId }),
         el('dt', { text: 'Source email ID' }),
         el('dd', { className: 'mono', text: draft.sourceEmailId }),
+        el('dt', { text: 'Match confidence' }),
+        el('dd', { text: `${confBand.label} (${confBand.pct}%)` }),
         el('dt', { text: 'Optimistic lock version' }),
         el('dd', { className: 'mono', text: String(draft.lockVersion) }),
-        el('dt', { text: 'Exact SHA-256 hash' }),
+        el('dt', { text: 'Content hash (SHA-256)' }),
         el('dd', { className: 'mono', text: ver.contentHash }),
         el('dt', { text: 'Draft provider' }),
         el('dd', { text: `${ver.providerName} (${ver.providerMode} mode)` }),
@@ -850,16 +861,16 @@ export async function renderDrafts(container, ctx, targetDraftId = null) {
   const root = el('div', { className: 'stack' });
 
   const statusTabs = [
-    { key: 'pending_review', label: 'Awaiting Approval' },
+    { key: 'pending_review', label: 'Needs Your Review' },
     { key: 'approved', label: 'Approved' },
-    { key: 'revision_requested', label: 'Needs Revision' },
+    { key: 'revision_requested', label: 'Changes Requested' },
     { key: 'rejected', label: 'Rejected' },
     { key: 'all', label: 'All' },
   ];
 
   const segmented = el(
     'div',
-    { className: 'segmented', attrs: { role: 'tablist', 'aria-label': 'Filter drafts by status' } },
+    { className: 'segmented', attrs: { role: 'tablist', 'aria-label': 'Filter suggested replies by status' } },
     ...statusTabs.map((tab) =>
       el('button', {
         type: 'button',
@@ -889,21 +900,23 @@ export async function renderDrafts(container, ctx, targetDraftId = null) {
     el(
       'div',
       { className: 'row-wrap' },
-      badge(`${items.length} ${items.length === 1 ? 'draft' : 'drafts'}`, 'neutral'),
+      badge(`${items.length} ${items.length === 1 ? 'reply' : 'replies'}`, 'neutral'),
       el('button', {
         type: 'button',
         className: 'btn btn-secondary btn-sm',
-        text: 'Generate Pending Drafts',
+        text: 'Prepare Suggested Replies',
         on: {
           click: async (e) => {
             const btn = e.currentTarget;
             btn.disabled = true;
-            btn.textContent = 'Generating…';
+            btn.textContent = 'Preparing replies…';
             try {
               const res = await apiPost('/api/drafts/generate-inbox', {});
+              const heldNote =
+                res.reviewRequired > 0 ? ` ${res.reviewRequired} held back for safety.` : '';
               showFeedback(
                 'success',
-                `Draft queue updated: ${res.created} created, ${res.duplicates} already queued, ${res.reviewRequired} held back for safety.`,
+                `Prepared ${res.created} suggested ${res.created === 1 ? 'reply' : 'replies'}.${heldNote} Nothing was sent.`,
               );
               state.draftStatusFilter = 'pending_review';
               await ctx.refreshCurrentView();
@@ -911,7 +924,7 @@ export async function renderDrafts(container, ctx, targetDraftId = null) {
               showFeedback('error', err.message);
             } finally {
               btn.disabled = false;
-              btn.textContent = 'Generate Pending Drafts';
+              btn.textContent = 'Prepare Suggested Replies';
             }
           },
         },
@@ -928,29 +941,35 @@ export async function renderDrafts(container, ctx, targetDraftId = null) {
       emptyState({
         title:
           state.draftStatusFilter === 'pending_review'
-            ? 'No drafts waiting for approval'
-            : 'No drafts in this category',
+            ? 'No replies waiting for your review'
+            : 'No replies in this list yet',
         description:
           state.draftStatusFilter === 'pending_review'
-            ? 'You are all caught up. Generate drafts from the sample inbox or pick a message in Inbox to create one.'
-            : 'Switch tabs to view other draft states or generate pending drafts from the sample inbox.',
+            ? 'Ask Hazel to prepare suggested replies from your sample inbox, or open an email in Inbox to write one.'
+            : 'Switch tabs to check other replies, or prepare new suggested replies from your sample inbox.',
         actions: [
           el('button', {
             type: 'button',
             className: 'btn btn-primary btn-sm',
-            text: 'Generate Sample Drafts',
+            text: 'Prepare Suggested Replies',
             on: {
-              click: async () => {
+              click: async (e) => {
+                const btn = e.currentTarget;
+                btn.disabled = true;
+                btn.textContent = 'Preparing replies…';
                 try {
                   const res = await apiPost('/api/drafts/generate-inbox', {});
                   showFeedback(
                     'success',
-                    `Created ${res.created} draft ${res.created === 1 ? 'reply' : 'replies'} for your review.`,
+                    `Prepared ${res.created} suggested ${res.created === 1 ? 'reply' : 'replies'} for your review. Nothing was sent.`,
                   );
                   state.draftStatusFilter = 'pending_review';
                   await ctx.refreshCurrentView();
                 } catch (err) {
                   showFeedback('error', err.message);
+                } finally {
+                  btn.disabled = false;
+                  btn.textContent = 'Prepare Suggested Replies';
                 }
               },
             },
@@ -959,7 +978,7 @@ export async function renderDrafts(container, ctx, targetDraftId = null) {
             ? el('button', {
                 type: 'button',
                 className: 'btn btn-secondary btn-sm',
-                text: 'Show all drafts',
+                text: 'Show all replies',
                 on: {
                   click: () => {
                     state.draftStatusFilter = 'all';
@@ -1030,7 +1049,7 @@ export async function renderDrafts(container, ctx, targetDraftId = null) {
           'div',
           { className: 'row-wrap' },
           badge(st.label, st.tone),
-          badge(`v${d.currentVersion}`, 'neutral'),
+          d.currentVersion > 1 ? badge(`Version ${d.currentVersion}`, 'neutral') : null,
         ),
       ),
     );

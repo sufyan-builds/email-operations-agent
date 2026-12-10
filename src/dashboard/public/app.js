@@ -78,13 +78,13 @@ function updateShellMeta(overviewData) {
     const sideTitle = document.getElementById('sidebar-mode-title');
     const sideSub = document.getElementById('sidebar-mode-sub');
     if (mode.simulationMode || !mode.realIntegrationsConnected) {
-      if (headerLabel) headerLabel.textContent = mode.dryRun ? 'Simulated Mode • DRY_RUN' : 'Simulated Mode • Local Only';
-      if (sideTitle) sideTitle.textContent = 'Simulated Mode';
-      if (sideSub) sideSub.textContent = 'Local only • No emails sent';
+      if (headerLabel) headerLabel.textContent = 'Practice Mode • No Emails Sent';
+      if (sideTitle) sideTitle.textContent = 'Practice Mode';
+      if (sideSub) sideSub.textContent = 'Sample emails • Nothing is sent';
     } else {
-      if (headerLabel) headerLabel.textContent = mode.dryRun ? 'Connected • DRY_RUN' : 'Connected • No Sending';
-      if (sideTitle) sideTitle.textContent = 'Connected';
-      if (sideSub) sideSub.textContent = mode.dryRun ? 'Read-only • DRY_RUN active' : 'Human approval required';
+      if (headerLabel) headerLabel.textContent = mode.dryRun ? 'Connected • Read-Only' : 'Connected • No Emails Sent';
+      if (sideTitle) sideTitle.textContent = 'Gmail Connected';
+      if (sideSub) sideSub.textContent = mode.dryRun ? 'Read-only • Nothing is sent' : 'Your approval required • Never sends';
     }
   }
 }
@@ -167,8 +167,11 @@ async function renderRoute({ forceFullRender = false } = {}) {
       el(
         'div',
         { className: 'card stack-sm' },
-        el('h3', { className: 'card-title', text: 'Could not load this view' }),
-        el('p', { className: 'card-sub', text: err.message || 'An unexpected local error occurred.' }),
+        el('h3', { className: 'card-title', text: 'Something went wrong loading this page' }),
+        el('p', {
+          className: 'card-sub',
+          text: err.message || 'Hazel could not reach your local workspace. Try again in a moment.',
+        }),
         el(
           'div',
           { className: 'row-wrap' },

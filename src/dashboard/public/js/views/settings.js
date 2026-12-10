@@ -5,7 +5,7 @@
  * Strictly NO credential-entry forms and NO exposed environment variables or secrets.
  */
 import { apiGet } from '../api.js';
-import { badge, showFeedback } from '../components.js';
+import { badge, disclosure, showFeedback } from '../components.js';
 import { validateReviewerNameClient } from '../copy.js';
 import { clearNode, el } from '../dom.js';
 import { saveReviewerName, state } from '../state.js';
@@ -29,7 +29,7 @@ export async function renderSettings(container) {
 
   const root = el('div', { className: 'stack' });
 
-  // Truthful offline / simulated status notice driven by backend response
+  // Truthful offline / practice status notice driven by backend response
   root.appendChild(
     el(
       'div',
@@ -39,10 +39,14 @@ export async function renderSettings(container) {
         { className: 'alert-content' },
         el('strong', {
           text: data.realIntegrationsConnected
-            ? 'Live provider connected under safety guards'
-            : 'Offline local simulation mode — real integrations are not connected',
+            ? 'Gmail connected with safety protections active'
+            : 'Practice mode — no real accounts connected',
         }),
-        el('span', { text: data.statusNotice }),
+        el('span', {
+          text: data.realIntegrationsConnected
+            ? data.statusNotice
+            : 'Hazel is using offline sample emails so you can explore safely. Your real Gmail account is not connected, and no emails are ever sent.',
+        }),
       ),
     ),
   );
@@ -97,7 +101,7 @@ export async function renderSettings(container) {
   themeCard.appendChild(
     el('p', {
       className: 'card-sub',
-      text: 'Choose how Hazel looks on this device. Light and dark modes share semantic high-contrast surfaces.',
+      text: 'Choose how Hazel looks on this device.',
     }),
   );
   themeCard.appendChild(themeGroup);
@@ -114,7 +118,7 @@ export async function renderSettings(container) {
   });
   grid.appendChild(themeCard);
 
-  // 2. Local Reviewer Identity
+  // 2. Your Name (local browser preference)
   const reviewerCard = el('section', { className: 'card stack-sm' });
   const reviewerInput = el('input', {
     id: 'settings-reviewer-input',
@@ -122,22 +126,22 @@ export async function renderSettings(container) {
     className: 'input',
     placeholder: 'e.g. Sufyan',
     value: state.reviewerName,
-    attrs: { 'aria-label': 'Default human reviewer name' },
+    attrs: { 'aria-label': 'Your name for approval history' },
   });
   const reviewerErr = el('div', { className: 'alert alert-error hidden', attrs: { role: 'alert' } });
 
-  reviewerCard.appendChild(el('h3', { className: 'card-title', text: 'Reviewer Identity' }));
+  reviewerCard.appendChild(el('h3', { className: 'card-title', text: 'Your Name' }));
   reviewerCard.appendChild(
     el('p', {
       className: 'card-sub',
-      text: 'Remember your display name locally so you don’t have to retype it on every draft approval. Re-validated on the server for every decision.',
+      text: 'Save your name on this device so you do not have to retype it when approving replies.',
     }),
   );
   reviewerCard.appendChild(
     el(
       'div',
       { className: 'field' },
-      el('label', { attrs: { for: 'settings-reviewer-input' }, text: 'Display name for local approval records' }),
+      el('label', { attrs: { for: 'settings-reviewer-input' }, text: 'Name shown in your approval history' }),
       reviewerInput,
     ),
   );
@@ -149,7 +153,7 @@ export async function renderSettings(container) {
       el('button', {
         type: 'button',
         className: 'btn btn-primary btn-sm',
-        text: 'Save Reviewer Name',
+        text: 'Save Name',
         on: {
           click: () => {
             const v = validateReviewerNameClient(reviewerInput.value);
@@ -162,7 +166,7 @@ export async function renderSettings(container) {
             reviewerErr.classList.add('hidden');
             reviewerErr.textContent = '';
             saveReviewerName(v.value);
-            showFeedback('success', `Saved "${v.value}" locally as your default reviewer name.`);
+            showFeedback('success', `Saved "${v.value}" on this device for your approval history.`);
           },
         },
       }),
@@ -176,7 +180,7 @@ export async function renderSettings(container) {
             reviewerErr.classList.add('hidden');
             reviewerErr.textContent = '';
             saveReviewerName('');
-            showFeedback('info', 'Cleared saved reviewer name from this browser.');
+            showFeedback('info', 'Cleared your saved name from this browser.');
           },
         },
       }),
@@ -184,97 +188,118 @@ export async function renderSettings(container) {
   );
   grid.appendChild(reviewerCard);
 
-  // 3. Provider & Connection Status (truthful, read-only, zero credential fields)
+  // 3. Connection Status (plain language, truthful, zero credential forms)
+  const isMockGmail = data.gmailProviderMode === 'mock';
+  const isMockAi = data.aiProviderMode === 'mock';
+  const snapCount = data.snapshotStatus ? data.snapshotStatus.messagesSynced : 0;
+  const snapErrors = data.snapshotStatus ? data.snapshotStatus.failedMessages : 0;
+
   const providerCard = el(
     'section',
     { className: 'card stack-sm' },
-    el('h3', { className: 'card-title', text: 'Connected Providers' }),
+    el('h3', { className: 'card-title', text: 'Connection Status' }),
     el('p', {
       className: 'card-sub',
-      text: 'Read-only view of the providers powering this local session. Credential setup is intentionally disabled while running in offline simulation mode.',
+      text: 'Shows whether Hazel is using offline sample emails or a real account. Connecting real accounts is disabled during practice mode.',
     }),
     el(
       'dl',
       { className: 'meta-dl' },
-      el('dt', { text: 'Mailbox provider' }),
+      el('dt', { text: 'Email account' }),
       el(
         'dd',
         {},
-        badge(
-          data.gmailProviderMode === 'mock' ? 'Simulated (Read-Only)' : 'Live (Read-Only)',
-          data.gmailProviderMode === 'mock' ? 'attention' : 'positive',
-        ),
-        ' ',
-        el('span', { className: 'priority-row-meta', text: data.gmailProviderName }),
+        badge(isMockGmail ? 'Practice mode (sample emails)' : 'Gmail connected (read-only)', isMockGmail ? 'attention' : 'positive'),
       ),
-      el('dt', { text: 'AI intelligence' }),
+      el('dt', { text: 'Real Gmail' }),
+      el('dd', { text: data.oauthStatus.configured ? 'Configured' : 'Not connected' }),
+      el('dt', { text: 'Reply assistant' }),
       el(
         'dd',
         {},
-        badge(
-          data.aiProviderMode === 'mock' ? 'Simulated (Offline Mock)' : 'Live Provider',
-          data.aiProviderMode === 'mock' ? 'attention' : 'positive',
-        ),
-        ' ',
-        el('span', { className: 'priority-row-meta', text: data.aiProviderName }),
+        badge(isMockAi ? 'Offline practice mode' : 'Connected', isMockAi ? 'attention' : 'positive'),
       ),
-      el('dt', { text: 'Google OAuth' }),
-      el(
-        'dd',
-        {},
-        badge(data.oauthStatus.configured ? data.oauthStatus.state : 'Not connected', data.oauthStatus.configured ? 'info' : 'neutral'),
-        ' ',
-        el('span', { className: 'priority-row-meta', text: data.oauthStatus.state }),
-      ),
-      el('dt', { text: 'OAuth detail' }),
-      el('dd', { text: data.oauthStatus.message }),
-      el('dt', { text: 'Snapshot cache' }),
-      el(
-        'dd',
-        {
-          text: data.snapshotStatus
-            ? `${data.snapshotStatus.state} (${data.snapshotStatus.messagesSynced} messages cached, ${data.snapshotStatus.failedMessages} errors)`
-            : 'Unavailable',
-        },
-      ),
-      el('dt', { text: 'Planned initial scope' }),
-      el('dd', { className: 'mono', text: (data.oauthStatus.scopes || []).join(', ') || 'gmail.readonly (future)' }),
+      el('dt', { text: 'Loaded emails' }),
+      el('dd', {
+        text:
+          snapErrors > 0
+            ? `${snapCount} ready (${snapErrors} had loading issues)`
+            : `${snapCount} sample ${snapCount === 1 ? 'email' : 'emails'} ready`,
+      }),
     ),
   );
   grid.appendChild(providerCard);
 
-  // 4. Local Safety Posture & Environment
+  // 4. Safety Protections (plain language everyday guarantees)
   const safetyCard = el(
     'section',
     { className: 'card stack-sm' },
-    el('h3', { className: 'card-title', text: 'Safety & Local Environment' }),
+    el('h3', { className: 'card-title', text: 'Safety Protections' }),
     el('p', {
       className: 'card-sub',
-      text: 'Active guardrails enforced on the local server. Environment variables and secrets are never exposed to the browser.',
+      text: 'Built-in rules that keep you in control. Passwords and account keys are never shown here.',
     }),
     el(
       'dl',
       { className: 'meta-dl' },
-      el('dt', { text: 'DRY_RUN guard' }),
-      el('dd', {}, badge(data.dryRun ? 'Enabled (blocks external writes)' : 'Disabled', data.dryRun ? 'positive' : 'attention')),
-      el('dt', { text: 'External draft writes' }),
-      el('dd', {}, badge(data.allowExternalWrites ? 'Opted in (guarded)' : 'Disabled by default', data.allowExternalWrites ? 'attention' : 'positive')),
-      el('dt', { text: 'Email sending' }),
-      el('dd', {}, badge('Permanently disabled', 'positive')),
-      el('dt', { text: 'Human approval' }),
-      el('dd', {}, badge('Mandatory for every draft', 'positive')),
-      el('dt', { text: 'Network binding' }),
-      el('dd', { className: 'mono', text: `${data.bindHost} (localhost only)` }),
-      el('dt', { text: 'Local database' }),
-      el('dd', { className: 'mono', text: data.databaseLocationDisplay }),
-      el('dt', { text: 'Application version' }),
-      el('dd', { className: 'mono', text: `v${data.appVersion}` }),
-      el('dt', { text: 'Node.js runtime' }),
-      el('dd', { className: 'mono', text: data.nodeVersion }),
+      el('dt', { text: 'Sending emails' }),
+      el('dd', {}, badge('Turned off — never sends', 'positive')),
+      el('dt', { text: 'Your approval' }),
+      el('dd', {}, badge('Required for every reply', 'positive')),
+      el('dt', { text: 'Gmail changes' }),
+      el(
+        'dd',
+        {},
+        badge(
+          data.dryRun || !data.allowExternalWrites ? 'Blocked (stays on this computer)' : 'Guarded by approval',
+          data.dryRun || !data.allowExternalWrites ? 'positive' : 'attention',
+        ),
+      ),
+      el('dt', { text: 'Where data lives' }),
+      el('dd', { text: 'Only on this computer (private local session)' }),
     ),
   );
   grid.appendChild(safetyCard);
 
   root.appendChild(grid);
+
+  // 5. Progressive Disclosure: Advanced technical & connection details
+  root.appendChild(
+    disclosure('Advanced technical & connection details', [
+      el(
+        'dl',
+        { className: 'meta-dl' },
+        el('dt', { text: 'Mailbox provider' }),
+        el('dd', { text: `${data.gmailProviderName} (${data.gmailProviderMode} mode)` }),
+        el('dt', { text: 'AI provider' }),
+        el('dd', { text: `${data.aiProviderName} (${data.aiProviderMode} mode)` }),
+        el('dt', { text: 'Google OAuth state' }),
+        el('dd', { className: 'mono', text: data.oauthStatus.state }),
+        el('dt', { text: 'OAuth detail' }),
+        el('dd', { text: data.oauthStatus.message }),
+        el('dt', { text: 'Planned initial scope' }),
+        el('dd', { className: 'mono', text: (data.oauthStatus.scopes || []).join(', ') || 'gmail.readonly (future)' }),
+        el('dt', { text: 'Snapshot cache' }),
+        el('dd', {
+          text: data.snapshotStatus
+            ? `${data.snapshotStatus.state} (${data.snapshotStatus.messagesSynced} messages cached, ${data.snapshotStatus.failedMessages} errors)`
+            : 'Unavailable',
+        }),
+        el('dt', { text: 'DRY_RUN guard' }),
+        el('dd', { text: data.dryRun ? 'Enabled (blocks external writes)' : 'Disabled' }),
+        el('dt', { text: 'External draft writes' }),
+        el('dd', { text: data.allowExternalWrites ? 'Opted in (guarded)' : 'Disabled by default' }),
+        el('dt', { text: 'Network binding' }),
+        el('dd', { className: 'mono', text: `${data.bindHost} (localhost only)` }),
+        el('dt', { text: 'Local database' }),
+        el('dd', { className: 'mono', text: data.databaseLocationDisplay }),
+        el('dt', { text: 'Application version' }),
+        el('dd', { className: 'mono', text: `v${data.appVersion}` }),
+        el('dt', { text: 'Node.js runtime' }),
+        el('dd', { className: 'mono', text: data.nodeVersion }),
+      ),
+    ]),
+  );
+
   container.appendChild(root);
 }

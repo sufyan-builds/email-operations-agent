@@ -1,13 +1,13 @@
 /**
  * Application state, local reviewer preference, and URL hash routing.
  *
- * Supported routes:
- *   #my-day
+ * Supported canonical routes (plus legacy & friendly aliases):
+ *   #my-day                     (aliases: #today, #overview)
  *   #inbox                      | #inbox/<messageId>
- *   #drafts                     | #drafts/<draftId>
- *   #intelligence
- *   #activity
- *   #security
+ *   #drafts                     | #drafts/<draftId> (alias: #review-replies)
+ *   #intelligence               (aliases: #insights, #ai)
+ *   #activity                   (aliases: #history, #approvals)
+ *   #security                   (alias: #audit)
  *   #settings
  */
 
@@ -55,21 +55,23 @@ export function saveReviewerName(name) {
   }
 }
 
+const ROUTE_ALIASES = {
+  overview: 'my-day',
+  today: 'my-day',
+  'review-replies': 'drafts',
+  ai: 'intelligence',
+  insights: 'intelligence',
+  approvals: 'activity',
+  history: 'activity',
+  audit: 'security',
+};
+
 export function parseHash(rawHash = window.location.hash) {
   const cleaned = String(rawHash || '').replace(/^#\/?/, '').trim();
   if (!cleaned) return { view: 'my-day', itemId: null };
 
   const [rawView, ...rest] = cleaned.split('/');
-  const normalizedView =
-    rawView === 'overview'
-      ? 'my-day'
-      : rawView === 'ai'
-        ? 'intelligence'
-        : rawView === 'approvals'
-          ? 'activity'
-          : rawView === 'audit'
-            ? 'security'
-            : rawView;
+  const normalizedView = ROUTE_ALIASES[rawView] || rawView;
 
   const view = VALID_VIEWS.has(normalizedView) ? normalizedView : 'my-day';
   let itemId = null;

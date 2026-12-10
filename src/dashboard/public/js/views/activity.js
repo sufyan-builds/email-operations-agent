@@ -27,9 +27,9 @@ export async function renderActivity(container, ctx) {
       el(
         'div',
         { className: 'alert-content' },
-        el('strong', { text: 'Immutable local decision history' }),
+        el('strong', { text: 'Your permanent decision history' }),
         el('span', {
-          text: 'Every approval, rejection, and revision request is stored permanently in your local SQLite database. Historical decisions cannot be edited or deleted.',
+          text: 'Every time you approve, reject, or ask Hazel to change a reply, it is saved on this computer. Past decisions are read-only and cannot be edited or deleted.',
         }),
       ),
     ),
@@ -42,7 +42,7 @@ export async function renderActivity(container, ctx) {
     { key: 'rejected', label: `Rejected (${allItems.filter((i) => i.decision === 'rejected').length})` },
     {
       key: 'revision_requested',
-      label: `Revisions (${allItems.filter((i) => i.decision === 'revision_requested').length})`,
+      label: `Changes Requested (${allItems.filter((i) => i.decision === 'revision_requested').length})`,
     },
   ];
 
@@ -68,24 +68,24 @@ export async function renderActivity(container, ctx) {
           }),
         ),
       ),
-      badge('Read-only history', 'neutral'),
+      badge('Read-only', 'neutral'),
     ),
   );
 
   if (items.length === 0) {
     root.appendChild(
       emptyState({
-        title: allItems.length === 0 ? 'No decisions recorded yet' : 'No matching decisions',
+        title: allItems.length === 0 ? 'No decisions saved yet' : 'No matching decisions',
         description:
           allItems.length === 0
-            ? 'Approve, reject, or request a revision on a draft in Drafts & Approvals to build your local decision trail.'
-            : 'Try selecting a different decision filter.',
+            ? 'Approve, reject, or ask for changes in Review Replies to start building your history.'
+            : 'Try selecting a different filter above.',
         actions: [
           allItems.length === 0
             ? el('button', {
                 type: 'button',
                 className: 'btn btn-primary btn-sm',
-                text: 'Go to Drafts & Approvals',
+                text: 'Go to Review Replies',
                 on: { click: () => navigateTo('drafts') },
               })
             : el('button', {
@@ -139,12 +139,16 @@ export async function renderActivity(container, ctx) {
           el(
             'div',
             { className: 'row-wrap' },
-            badge(info.label, info.tone),
-            badge(`Current: ${currentStatus.label}`, currentStatus.tone),
+            item.currentDraftStatus === item.decision
+              ? badge(currentStatus.label, currentStatus.tone)
+              : badge(info.label, info.tone),
+            item.currentDraftStatus !== item.decision
+              ? badge(`Now: ${currentStatus.label}`, currentStatus.tone)
+              : null,
             el('button', {
               type: 'button',
               className: 'btn btn-secondary btn-xs',
-              text: 'Open Draft',
+              text: 'Open Reply',
               on: {
                 click: () =>
                   navigateTo('drafts', {
@@ -158,7 +162,7 @@ export async function renderActivity(container, ctx) {
         item.reason
           ? el('div', { className: 'prose-box', text: item.reason })
           : null,
-        disclosure('Verification details', [
+        disclosure('Advanced verification details', [
           el(
             'dl',
             { className: 'meta-dl' },
@@ -168,7 +172,7 @@ export async function renderActivity(container, ctx) {
             el('dd', { className: 'mono', text: item.draftId }),
             el('dt', { text: 'Source message ID' }),
             el('dd', { className: 'mono', text: item.sourceEmailId }),
-            el('dt', { text: 'Approved version hash' }),
+            el('dt', { text: 'Content hash (SHA-256)' }),
             el('dd', { className: 'mono', text: item.versionContentHash }),
           ),
         ]),

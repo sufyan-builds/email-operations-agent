@@ -8,9 +8,11 @@ import {
   formatCategory,
   formatConfidenceBand,
   formatDraftStatus,
+  formatEmailSummaryForUser,
   formatIntent,
   formatPriority,
   formatRecommendedAction,
+  formatReviewNoteForUser,
 } from '../copy.js';
 import { clearNode, el, formatShortDate, parseSender } from '../dom.js';
 import { navigateTo, state } from '../state.js';
@@ -40,9 +42,9 @@ export async function renderIntelligence(container, ctx) {
       el(
         'div',
         { className: 'alert-content' },
-        el('strong', { text: 'Advisory only — Hazel never takes action on its own' }),
+        el('strong', { text: 'Suggestions only — Hazel never acts without you' }),
         el('span', {
-          text: 'These categories, priorities, and draft ideas come from the local simulated AI provider to help you triage faster. Every reply requires your explicit approval.',
+          text: 'Here is how Hazel grouped your sample emails and what details are missing. Nothing is sent or changed without your approval.',
         }),
       ),
     ),
@@ -50,15 +52,15 @@ export async function renderIntelligence(container, ctx) {
 
   // Toolbar
   const quickTabs = [
-    { key: 'all', label: 'All Analyzed' },
-    { key: 'review', label: 'Needs Your Review' },
+    { key: 'all', label: 'All Emails' },
+    { key: 'review', label: 'Needs Review' },
     { key: 'high', label: 'High Priority' },
-    { key: 'security', label: 'Security Flagged' },
+    { key: 'security', label: 'Safety Warnings' },
   ];
 
   const segmented = el(
     'div',
-    { className: 'segmented', attrs: { role: 'group', 'aria-label': 'Filter intelligence results' } },
+    { className: 'segmented', attrs: { role: 'group', 'aria-label': 'Filter email insights' } },
     ...quickTabs.map((t) =>
       el('button', {
         type: 'button',
@@ -79,7 +81,7 @@ export async function renderIntelligence(container, ctx) {
     'select',
     {
       className: 'select',
-      attrs: { 'aria-label': 'Filter intelligence by category' },
+      attrs: { 'aria-label': 'Filter insights by category' },
       on: {
         change: (e) => {
           state.aiFilter.category = e.target.value;
@@ -110,20 +112,20 @@ export async function renderIntelligence(container, ctx) {
       { className: 'toolbar' },
       segmented,
       catSelect,
-      badge(`${items.length} ${items.length === 1 ? 'message' : 'messages'}`, 'neutral'),
+      badge(`${items.length} sample ${items.length === 1 ? 'email' : 'emails'}`, 'neutral'),
     ),
   );
 
   if (items.length === 0) {
     root.appendChild(
       emptyState({
-        title: 'No analyses match this filter',
-        description: 'Reset your filters to view all analyzed sample messages.',
+        title: 'No emails match this filter',
+        description: 'Reset your filters to see insights for all sample emails.',
         actions: [
           el('button', {
             type: 'button',
             className: 'btn btn-secondary btn-sm',
-            text: 'Show all',
+            text: 'Show all emails',
             on: {
               click: () => {
                 state.aiFilter = { quick: 'all', category: 'all' };
@@ -163,7 +165,7 @@ export async function renderIntelligence(container, ctx) {
             el('div', { className: 'priority-row-meta', text: formatShortDate(item.receivedAt) }),
           ),
         ),
-        isSecurity ? badge('Security flagged', 'danger', 'shield') : null,
+        isSecurity ? badge('Safety warning', 'danger', 'shield') : null,
       ),
     );
 
@@ -174,30 +176,37 @@ export async function renderIntelligence(container, ctx) {
       const prio = formatPriority(res.priority);
       const act = formatRecommendedAction(res.suggestedNextAction);
       pills.appendChild(badge(formatCategory(res.category), 'brand'));
-      pills.appendChild(badge(prio.label, prio.tone));
+      if (res.priority === 'critical' || res.priority === 'high') {
+        pills.appendChild(badge(prio.label, prio.tone));
+      }
       pills.appendChild(badge(formatIntent(res.intent), 'neutral'));
       pills.appendChild(badge(act.label, act.tone));
     } else {
-      pills.appendChild(badge('Needs human review', 'attention'));
+      pills.appendChild(badge('Needs your review', 'attention'));
     }
     card.appendChild(pills);
 
     card.appendChild(
       el('div', {
-        text: res ? res.summary : (item.outcome.reviewReasons || []).join(' ') || 'Flagged for human review.',
+        text: isSecurity
+          ? formatEmailSummaryForUser('', true)
+          : res
+            ? res.summary
+            : (item.outcome.reviewReasons || []).map(formatReviewNoteForUser).filter(Boolean).join(' ') ||
+              'Please read this email directly before taking action.',
       }),
     );
 
     if (res && res.priorityReason) {
-      card.appendChild(el('div', { className: 'priority-row-meta', text: `Priority note: ${res.priorityReason}` }));
+      card.appendChild(el('div', { className: 'priority-row-meta', text: `Why it matters: ${res.priorityReason}` }));
     }
 
-    // Accessible confidence indicator (zero inline style attributes)
+    // Accessible match indicator (zero inline style attributes)
     const confBand = formatConfidenceBand(res ? res.confidence : null, item.outcome.reviewRequired);
     const meter = el('progress', {
       className: 'confidence-meter',
       value: confBand.pct,
-      attrs: { max: '100', 'aria-label': `Analysis confidence: ${confBand.label}` },
+      attrs: { max: '100', 'aria-label': `Match certainty: ${confBand.label}` },
     });
     card.appendChild(
       el(
@@ -205,21 +214,20 @@ export async function renderIntelligence(container, ctx) {
         { className: 'confidence-row' },
         meter,
         badge(confBand.label, confBand.tone),
-        res ? el('span', { className: 'priority-row-meta', text: `(${confBand.pct}%)` }) : null,
       ),
     );
 
     const missingList = [
       ...(res?.uncertainty?.missingContext || []),
       ...(res?.suggestedResponse?.missingInformation || []),
-      ...(item.outcome.reviewRequired ? item.outcome.reviewReasons || [] : []),
+      ...(item.outcome.reviewRequired ? (item.outcome.reviewReasons || []).map(formatReviewNoteForUser) : []),
     ].filter((v, idx, arr) => v && arr.indexOf(v) === idx);
 
     if (missingList.length > 0 && !isSecurity) {
       const ul = el('ul', {});
       for (const m of missingList) ul.appendChild(el('li', { text: m }));
       card.appendChild(
-        el('div', { className: 'checklist-callout' }, el('strong', { text: 'Missing context / review notes' }), ul),
+        el('div', { className: 'checklist-callout' }, el('strong', { text: 'Details to check before replying' }), ul),
       );
     }
 
@@ -230,7 +238,7 @@ export async function renderIntelligence(container, ctx) {
           { className: 'alert alert-error' },
           el('div', {
             className: 'alert-content',
-            text: `Blocked by prompt-injection scanner (${item.securityWarnings.length} signal${item.securityWarnings.length === 1 ? '' : 's'}). Automated reply suggestions are disabled.`,
+            text: 'Blocked for safety — suspicious hidden commands were found in this email, so Hazel will not suggest a reply.',
           }),
         ),
       );
@@ -241,7 +249,7 @@ export async function renderIntelligence(container, ctx) {
       el('button', {
         type: 'button',
         className: 'btn btn-secondary btn-xs',
-        text: 'Open in Inbox',
+        text: isSecurity ? 'Inspect Email' : 'Read Email',
         on: { click: () => navigateTo('inbox', { messageId: item.messageId }) },
       }),
     ];
@@ -252,7 +260,12 @@ export async function renderIntelligence(container, ctx) {
         el('button', {
           type: 'button',
           className: 'btn btn-primary btn-xs',
-          text: item.draftStatus === 'pending_review' ? 'Review Draft' : `Draft: ${ds.label}`,
+          text:
+            item.draftStatus === 'pending_review'
+              ? 'Review Suggested Reply'
+              : item.draftStatus === 'approved'
+                ? 'View Approved Reply'
+                : `Open Reply (${ds.label})`,
           on: { click: () => navigateTo('drafts', { draftId: item.draftId, draftStatus: item.draftStatus }) },
         }),
       );
@@ -261,16 +274,16 @@ export async function renderIntelligence(container, ctx) {
         el('button', {
           type: 'button',
           className: 'btn btn-primary btn-xs',
-          text: 'Create Draft Reply',
+          text: 'Draft a Reply',
           on: {
             click: async (e) => {
               const btn = e.currentTarget;
               btn.disabled = true;
-              btn.textContent = 'Drafting…';
+              btn.textContent = 'Writing reply…';
               try {
                 const out = await apiPost('/api/drafts/generate', { messageId: item.messageId });
                 if (out.outcome === 'created' || out.outcome === 'duplicate') {
-                  showFeedback('success', 'Draft prepared locally for your review.');
+                  showFeedback('success', 'Suggested reply is ready for your review. Nothing was sent.');
                   navigateTo('drafts', { draftId: out.bundle.draft.draftId, draftStatus: out.bundle.draft.status });
                 } else {
                   showFeedback('warning', (out.reasons || [out.error]).join(' '));
@@ -279,7 +292,7 @@ export async function renderIntelligence(container, ctx) {
                 showFeedback('error', err.message);
               } finally {
                 btn.disabled = false;
-                btn.textContent = 'Create Draft Reply';
+                btn.textContent = 'Draft a Reply';
               }
             },
           },
@@ -289,24 +302,33 @@ export async function renderIntelligence(container, ctx) {
 
     card.appendChild(el('div', { className: 'row-wrap' }, ...actions));
 
-    if (res?.metadata) {
-      card.appendChild(
-        disclosure('Technical metadata', [
-          el(
-            'dl',
-            { className: 'meta-dl' },
-            el('dt', { text: 'Message ID' }),
-            el('dd', { className: 'mono', text: item.messageId }),
-            el('dt', { text: 'Provider' }),
-            el('dd', { text: `${res.metadata.providerName} (${res.metadata.mode} mode)` }),
-            el('dt', { text: 'Model' }),
-            el('dd', { className: 'mono', text: res.metadata.model }),
-            el('dt', { text: 'Raw action key' }),
-            el('dd', { className: 'mono', text: res.suggestedNextAction }),
-          ),
-        ]),
+    const detailRows = [
+      el('dt', { text: 'Message ID' }),
+      el('dd', { className: 'mono', text: item.messageId }),
+    ];
+    if (res) {
+      detailRows.push(
+        el('dt', { text: 'Confidence score' }),
+        el('dd', { text: `${confBand.pct}% (${confBand.label})` }),
       );
     }
+    if (isSecurity) {
+      detailRows.push(
+        el('dt', { text: 'Safety signals' }),
+        el('dd', { text: `${item.securityWarnings.length} detected` }),
+      );
+    }
+    if (res?.metadata) {
+      detailRows.push(
+        el('dt', { text: 'Provider' }),
+        el('dd', { text: `${res.metadata.providerName} (${res.metadata.mode} mode)` }),
+        el('dt', { text: 'Model' }),
+        el('dd', { className: 'mono', text: res.metadata.model }),
+        el('dt', { text: 'Raw action key' }),
+        el('dd', { className: 'mono', text: res.suggestedNextAction }),
+      );
+    }
+    card.appendChild(disclosure('Advanced details', [el('dl', { className: 'meta-dl' }, ...detailRows)]));
 
     grid.appendChild(card);
   }

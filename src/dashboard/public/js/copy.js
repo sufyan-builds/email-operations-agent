@@ -8,32 +8,32 @@
 
 export const VIEW_META = {
   'my-day': {
-    title: 'My Day',
-    subtitle: 'Understand what needs your attention and keep important conversations moving.',
+    title: 'Today',
+    subtitle: 'See what needs your attention and what to do next.',
   },
   inbox: {
     title: 'Inbox',
-    subtitle: 'Read conversations, thread history, and Hazel’s recommendations in one place.',
+    subtitle: 'Read your sample emails, see what Hazel noticed, and draft a reply.',
   },
   drafts: {
-    title: 'Drafts & Approvals',
-    subtitle: 'Review, refine, and explicitly approve every reply locally before anything is sent.',
+    title: 'Review Replies',
+    subtitle: 'Check each suggested reply, ask for changes, or approve and save it locally.',
   },
   intelligence: {
-    title: 'Intelligence',
-    subtitle: 'How Hazel categorized your inbox, why it flagged items, and what context is missing.',
+    title: 'Insights',
+    subtitle: 'See how Hazel sorted your emails, why some matter most, and what details are missing.',
   },
   activity: {
-    title: 'Activity',
-    subtitle: 'Read-only history of your approvals, rejections, and draft revisions.',
+    title: 'History',
+    subtitle: 'A permanent, read-only record of replies you approved, rejected, or asked to change.',
   },
   security: {
-    title: 'Security & Audit',
-    subtitle: 'Transparent safety checks, prompt-injection blocks, and sanitized local audit records.',
+    title: 'Security',
+    subtitle: 'How Hazel protects your inbox and a private log of safety checks.',
   },
   settings: {
     title: 'Settings',
-    subtitle: 'Appearance, reviewer identity, and truthful local provider connection status.',
+    subtitle: 'Choose your theme, save your name, and check connection status.',
   },
 };
 
@@ -75,72 +75,72 @@ const ACTION_INFO = {
 };
 
 const DRAFT_STATUS_INFO = {
-  generated: { label: 'Preparing draft', tone: 'neutral' },
-  pending_review: { label: 'Awaiting your approval', tone: 'attention' },
-  approved: { label: 'Approved locally (not sent)', tone: 'positive' },
+  generated: { label: 'Preparing reply', tone: 'neutral' },
+  pending_review: { label: 'Needs your review', tone: 'attention' },
+  approved: { label: 'Approved — saved locally, not sent', tone: 'positive' },
   rejected: { label: 'Rejected', tone: 'danger' },
-  revision_requested: { label: 'Revision requested', tone: 'info' },
-  superseded: { label: 'Replaced by newer version', tone: 'neutral' },
+  revision_requested: { label: 'Changes requested', tone: 'info' },
+  superseded: { label: 'Previous version', tone: 'neutral' },
   expired: { label: 'Expired', tone: 'neutral' },
 };
 
 const DECISION_INFO = {
-  approved: { label: 'Approved locally', verb: 'approved', tone: 'positive' },
+  approved: { label: 'Approved & saved', verb: 'approved', tone: 'positive' },
   rejected: { label: 'Rejected', verb: 'rejected', tone: 'danger' },
-  revision_requested: { label: 'Revision requested', verb: 'requested a revision on', tone: 'info' },
+  revision_requested: { label: 'Changes requested', verb: 'asked to change', tone: 'info' },
 };
 
 const POLICY_VERDICT_INFO = {
-  allow: { label: 'Safe to proceed', tone: 'positive' },
+  allow: { label: 'Safety check passed', tone: 'positive' },
   require_approval: { label: 'Your approval required', tone: 'attention' },
   block: { label: 'Blocked for safety', tone: 'danger' },
 };
 
 const AUDIT_EVENT_LABELS = {
   processing_started: { title: 'Started checking email', tone: 'neutral' },
-  retry_started: { title: 'Retried previous check', tone: 'info' },
-  duplicate_detected: { title: 'Skipped duplicate email', tone: 'neutral' },
-  gmail_sync_started: { title: 'Started mailbox sync', tone: 'neutral' },
+  retry_started: { title: 'Retried email check', tone: 'info' },
+  duplicate_detected: { title: 'Skipped already-checked email', tone: 'neutral' },
+  gmail_sync_started: { title: 'Started loading sample inbox', tone: 'neutral' },
   gmail_page_fetched: { title: 'Loaded inbox page', tone: 'neutral' },
-  gmail_message_normalized: { title: 'Normalized inbox message', tone: 'neutral' },
-  gmail_message_skipped: { title: 'Skipped duplicate message in sync', tone: 'neutral' },
-  gmail_provider_retry: { title: 'Retried temporary mailbox error', tone: 'attention' },
-  gmail_provider_error: { title: 'Mailbox provider error', tone: 'danger' },
-  gmail_sync_completed: { title: 'Completed mailbox sync', tone: 'positive' },
-  ai_analysis_started: { title: 'Started AI analysis', tone: 'neutral' },
-  ai_analysis_completed: { title: 'Completed AI analysis', tone: 'positive' },
-  ai_analysis_failed: { title: 'AI analysis failed safely', tone: 'danger' },
-  ai_analysis_rejected: { title: 'Blocked unsafe or invalid AI output', tone: 'danger' },
-  ai_review_required: { title: 'Flagged for human review', tone: 'attention' },
-  ai_suggestion_generated: { title: 'Generated reply suggestion', tone: 'brand' },
-  draft_generation_started: { title: 'Started drafting reply', tone: 'neutral' },
-  draft_generated: { title: 'Created local draft', tone: 'brand' },
-  draft_validation_failed: { title: 'Held draft back after safety check', tone: 'attention' },
-  draft_generation_failed: { title: 'Draft generation failed safely', tone: 'danger' },
-  draft_duplicate_skipped: { title: 'Skipped duplicate draft', tone: 'neutral' },
-  draft_pending_review: { title: 'Draft queued for your approval', tone: 'attention' },
-  draft_approved: { title: 'Draft approved locally (not sent)', tone: 'positive' },
-  draft_rejected: { title: 'Draft rejected by reviewer', tone: 'danger' },
-  draft_revision_requested: { title: 'Revision requested by reviewer', tone: 'info' },
-  draft_version_created: { title: 'Created revised draft version', tone: 'info' },
-  draft_approval_blocked: { title: 'Blocked unsafe draft or approval attempt', tone: 'danger' },
-  draft_recovered: { title: 'Recovered incomplete draft on startup', tone: 'attention' },
-  draft_external_claim_started: { title: 'Reserved approved draft for sync', tone: 'info' },
-  draft_external_claim_blocked: { title: 'Blocked unauthorized external draft sync', tone: 'danger' },
-  draft_external_sync_succeeded: { title: 'Created Gmail draft (not sent)', tone: 'positive' },
-  draft_external_sync_failed: { title: 'Gmail draft sync failed safely', tone: 'danger' },
-  draft_external_sync_uncertain: { title: 'Gmail draft sync status unconfirmed', tone: 'attention' },
-  draft_external_claim_recovered: { title: 'Recovered interrupted external draft claim', tone: 'attention' },
-  policy_decision_produced: { title: 'Safety policy evaluated', tone: 'neutral' },
-  processing_blocked: { title: 'Blocked automated action for safety', tone: 'danger' },
-  approval_required: { title: 'Paused for human approval', tone: 'attention' },
-  approval_approved: { title: 'Action approved', tone: 'positive' },
-  approval_rejected: { title: 'Deferred — no automatic action taken', tone: 'neutral' },
-  approval_failed: { title: 'Approval aborted safely', tone: 'danger' },
-  execution_attempted: { title: 'Checked simulated execution', tone: 'neutral' },
-  execution_completed: { title: 'Recorded simulated outcome', tone: 'positive' },
-  execution_failed: { title: 'Execution failed safely', tone: 'danger' },
-  recovery_performed: { title: 'Recovered interrupted session', tone: 'attention' },
+  gmail_message_normalized: { title: 'Read email safely', tone: 'neutral' },
+  gmail_message_skipped: { title: 'Skipped duplicate email', tone: 'neutral' },
+  gmail_provider_retry: { title: 'Retried temporary inbox error', tone: 'attention' },
+  gmail_provider_error: { title: 'Could not read from inbox', tone: 'danger' },
+  gmail_sync_completed: { title: 'Finished loading inbox', tone: 'positive' },
+  ai_analysis_started: { title: 'Started reading email', tone: 'neutral' },
+  ai_analysis_completed: { title: 'Finished reading email', tone: 'positive' },
+  ai_analysis_failed: { title: 'Stopped safely while reading email', tone: 'danger' },
+  ai_analysis_rejected: { title: 'Blocked unsafe suggestion', tone: 'danger' },
+  ai_review_required: { title: 'Flagged for your review', tone: 'attention' },
+  ai_suggestion_generated: { title: 'Prepared reply idea', tone: 'brand' },
+  draft_generation_started: { title: 'Started writing suggested reply', tone: 'neutral' },
+  draft_generated: { title: 'Prepared suggested reply', tone: 'brand' },
+  draft_validation_failed: { title: 'Held reply back for safety check', tone: 'attention' },
+  draft_generation_failed: { title: 'Could not prepare reply', tone: 'danger' },
+  draft_duplicate_skipped: { title: 'Kept existing suggested reply', tone: 'neutral' },
+  draft_pending_review: { title: 'Reply ready for your review', tone: 'attention' },
+  draft_approved: { title: 'Reply approved and saved locally (not sent)', tone: 'positive' },
+  draft_rejected: { title: 'Reply rejected', tone: 'danger' },
+  draft_revision_requested: { title: 'Changes requested for reply', tone: 'info' },
+  draft_version_created: { title: 'Created updated reply version', tone: 'info' },
+  draft_approval_blocked: { title: 'Blocked unsafe reply or approval', tone: 'danger' },
+  draft_recovered: { title: 'Recovered unfinished reply on startup', tone: 'attention' },
+  draft_external_claim_started: { title: 'Preparing approved reply for Gmail', tone: 'info' },
+  draft_external_claim_blocked: { title: 'Blocked unapproved Gmail draft save', tone: 'danger' },
+  draft_external_sync_succeeded: { title: 'Saved Gmail draft (not sent)', tone: 'positive' },
+  draft_external_sync_failed: { title: 'Could not save draft to Gmail', tone: 'danger' },
+  draft_external_sync_uncertain: { title: 'Gmail draft status unconfirmed', tone: 'attention' },
+  draft_external_claim_recovered: { title: 'Recovered interrupted Gmail draft save', tone: 'attention' },
+  policy_decision_produced: { title: 'Checked safety rules', tone: 'neutral' },
+  processing_blocked: { title: 'Blocked suspicious email automatically', tone: 'danger' },
+  approval_required: { title: 'Paused for your approval', tone: 'attention' },
+  approval_approved: { title: 'Approved by you', tone: 'positive' },
+  approval_rejected: { title: 'Stopped — no action taken', tone: 'neutral' },
+  approval_failed: { title: 'Approval stopped safely', tone: 'danger' },
+  execution_attempted: { title: 'Checked practice-mode action', tone: 'neutral' },
+  execution_completed: { title: 'Recorded practice-mode result', tone: 'positive' },
+  execution_failed: { title: 'Action stopped safely', tone: 'danger' },
+  recovery_performed: { title: 'Recovered unfinished check on startup', tone: 'attention' },
 };
 
 const RESERVED_ACTORS_RE = /^(ai|llm|model|assistant|bot|agent|system|email|auto|automatic|mock|unknown)$/i;
@@ -162,10 +162,10 @@ export function formatRecommendedAction(action) {
 }
 
 const EXTERNAL_SYNC_INFO = {
-  local_only: { label: 'Local draft only (not in Gmail)', tone: 'neutral' },
-  claiming: { label: 'Syncing draft to Gmail…', tone: 'info' },
-  gmail_draft_created: { label: 'Gmail draft created (not sent)', tone: 'positive' },
-  sync_failed: { label: 'Gmail draft sync failed', tone: 'danger' },
+  local_only: { label: 'Saved on this computer only (not sent)', tone: 'neutral' },
+  claiming: { label: 'Saving draft to Gmail…', tone: 'info' },
+  gmail_draft_created: { label: 'Saved as Gmail draft (not sent)', tone: 'positive' },
+  sync_failed: { label: 'Could not save to Gmail', tone: 'danger' },
   sync_uncertain: { label: 'Gmail draft status unconfirmed', tone: 'attention' },
 };
 
@@ -187,32 +187,54 @@ export function formatPolicyVerdict(verdict) {
 
 export function formatConfidenceBand(confidence, reviewRequired = false) {
   if (typeof confidence !== 'number' || Number.isNaN(confidence)) {
-    return { label: 'Needs review', tone: 'attention', pct: 0 };
+    return { label: 'Please double-check', tone: 'attention', pct: 0 };
   }
   const pct = Math.round(confidence * 100);
   if (reviewRequired || confidence < 0.6) {
-    return { label: 'Needs human review', tone: 'attention', pct };
+    return { label: 'Uncertain — check closely', tone: 'attention', pct };
   }
   if (confidence >= 0.8) {
-    return { label: 'High confidence', tone: 'positive', pct };
+    return { label: 'Strong match', tone: 'positive', pct };
   }
-  return { label: 'Moderate confidence', tone: 'info', pct };
+  return { label: 'Good match — check details', tone: 'info', pct };
 }
 
 export function formatAuditEvent(eventType) {
-  return AUDIT_EVENT_LABELS[eventType] || { title: String(eventType || 'System event').replace(/_/g, ' '), tone: 'neutral' };
+  return AUDIT_EVENT_LABELS[eventType] || { title: String(eventType || 'Activity event').replace(/_/g, ' '), tone: 'neutral' };
+}
+
+export function formatEmailSummaryForUser(summary, isSecurity = false) {
+  if (isSecurity) {
+    return 'Suspicious hidden instructions were detected in this email. Automatic replies are blocked so you can read it safely.';
+  }
+  return summary || 'Please read this email directly before taking action.';
+}
+
+export function formatReviewNoteForUser(note) {
+  const text = String(note || '').trim();
+  if (!text) return '';
+  if (/AI recommended "escalate_human"\.?/i.test(text)) {
+    return 'Hazel recommends handling this message personally.';
+  }
+  if (/AI recommended "review_required"\.?/i.test(text)) {
+    return 'Hazel flagged this message for your closer review.';
+  }
+  if (/Pre-AI prompt-injection check/i.test(text)) {
+    return 'Suspicious hidden instructions were detected in this email.';
+  }
+  return text;
 }
 
 export function validateReviewerNameClient(raw) {
   const clean = String(raw || '').trim();
   if (clean.length < 2) {
-    return { ok: false, error: 'Enter your name (at least 2 characters) to record your decision.' };
+    return { ok: false, error: 'Please enter your name (at least 2 letters) so Hazel can record your decision.' };
   }
   if (clean.length > 80) {
-    return { ok: false, error: 'Reviewer name must be 80 characters or fewer.' };
+    return { ok: false, error: 'Please use a name with 80 characters or fewer.' };
   }
   if (RESERVED_ACTORS_RE.test(clean)) {
-    return { ok: false, error: 'Please use a human reviewer name — automated or system labels are not permitted.' };
+    return { ok: false, error: 'Please enter your own name — labels like "AI" or "system" cannot approve replies.' };
   }
   return { ok: true, value: clean };
 }

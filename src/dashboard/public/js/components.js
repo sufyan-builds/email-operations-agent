@@ -126,7 +126,7 @@ export function initApprovalModal() {
     try {
       await activeModalConfirm();
     } finally {
-      if (confirmBtn) confirmBtn.textContent = 'Confirm Local Approval';
+      if (confirmBtn) confirmBtn.textContent = 'Approve & Save Locally';
     }
   });
   document.addEventListener('keydown', handleModalKeydown);
@@ -141,7 +141,7 @@ export function openApprovalModal({ draft, version, actor, onConfirm }) {
   previousFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   clearNode(body);
   confirmBtn.disabled = true;
-  confirmBtn.textContent = 'Confirm Local Approval';
+  confirmBtn.textContent = 'Approve & Save Locally';
 
   const checkbox = el('input', { type: 'checkbox', id: 'approval-exact-confirm' });
   checkbox.addEventListener('change', () => {
@@ -152,14 +152,37 @@ export function openApprovalModal({ draft, version, actor, onConfirm }) {
     el(
       'dl',
       { className: 'meta-dl' },
-      el('dt', { text: 'Recipient' }),
+      el('dt', { text: 'To' }),
       el('dd', { text: version.recipient }),
       el('dt', { text: 'Subject' }),
       el('dd', { text: version.subject }),
-      el('dt', { text: 'Draft version' }),
+      el('dt', { text: 'Reply version' }),
       el('dd', { text: `Version ${version.versionNumber}` }),
-      el('dt', { text: 'Approving as' }),
+      el('dt', { text: 'Approved by' }),
       el('dd', { text: actor }),
+    ),
+  );
+
+  body.appendChild(
+    el(
+      'div',
+      { className: 'approval-boundary-box' },
+      el(
+        'ul',
+        {},
+        el(
+          'li',
+          {},
+          el('strong', { text: 'What approving does: ' }),
+          `Locks and saves this exact reply (Version ${version.versionNumber}) on this computer under your name.`,
+        ),
+        el(
+          'li',
+          {},
+          el('strong', { text: 'What approving does NOT do: ' }),
+          'It does not send an email and does not add a draft to Gmail. Hazel never sends emails automatically.',
+        ),
+      ),
     ),
   );
 
@@ -169,13 +192,13 @@ export function openApprovalModal({ draft, version, actor, onConfirm }) {
       { className: 'confirm-check', attrs: { for: 'approval-exact-confirm' } },
       checkbox,
       el('span', {
-        text: `I have reviewed this exact reply (Version ${version.versionNumber}) and approve saving it locally. I understand no email will be sent.`,
+        text: `I have read this exact reply (Version ${version.versionNumber}) and want to approve and save it locally. I understand no email will be sent.`,
       }),
     ),
   );
 
   body.appendChild(
-    disclosure('Verification details (exact content fingerprint)', [
+    disclosure('Advanced verification details', [
       el(
         'dl',
         { className: 'meta-dl' },
@@ -183,7 +206,7 @@ export function openApprovalModal({ draft, version, actor, onConfirm }) {
         el('dd', { className: 'mono', text: draft.draftId }),
         el('dt', { text: 'Lock version' }),
         el('dd', { className: 'mono', text: String(draft.lockVersion) }),
-        el('dt', { text: 'SHA-256 hash' }),
+        el('dt', { text: 'Content hash (SHA-256)' }),
         el('dd', { className: 'mono', text: version.contentHash }),
       ),
     ]),
