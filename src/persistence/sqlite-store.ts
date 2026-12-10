@@ -646,6 +646,16 @@ export class SqliteMailOpsStore implements MailOpsStore {
     }
   }
 
+  /**
+   * Internal handle accessor so companion stores (such as `SqliteDraftStore`) share the
+   * exact same SQLite connection, WAL journal, and transaction boundary without opening
+   * a second database or duplicating audit storage.
+   */
+  getDatabaseConnection(): DatabaseSync {
+    this.assertOpen();
+    return this.db;
+  }
+
   [Symbol.dispose](): void {
     this.close();
   }

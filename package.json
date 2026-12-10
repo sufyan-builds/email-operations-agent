@@ -30,6 +30,7 @@
     "demo:reject": "tsx src/index.ts --reject",
     "demo:ai": "tsx src/ai/demo-ai.ts",
     "demo:gmail": "tsx src/gmail/demo-gmail.ts",
+    "demo:drafts": "tsx src/drafts/demo-drafts.ts",
     "demo:autonomous": "tsx src/autonomous/demo-autonomous.ts",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"

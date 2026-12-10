@@ -1,6 +1,13 @@
-/** Human-readable rendering of a PipelineReport, durable history, and audit events. */
+/** Human-readable rendering of a PipelineReport, durable history, audit events, and local drafts. */
+import type {
+  DraftBundle,
+  DraftDecisionRecord,
+  DraftRecord,
+  DraftVersionRecord,
+} from '../drafts/types';
 import type { AuditEvent, ProcessingRecord } from '../persistence/types';
 import { PipelineReport } from '../pipeline/pipeline';
+import type { Email } from '../types';
 
 /**
  * Strips ANSI 7-bit ESC sequences (CSI, OSC, and 2-byte Fe/Fp/Fs) and 8-bit C1 CSI sequences.
@@ -166,6 +173,111 @@ export function formatAuditEvents(events: AuditEvent[]): string {
     out.push(
       `  #${String(ev.id).padEnd(4)} ${ev.timestamp} | ${ev.eventType}${outcome} | ` +
         `key=${sanitizeTerminalText(ev.idempotencyKey ?? '(mailbox)')} | run=${sanitizeTerminalText(ev.runId)}`,
+    );
+  }
+  return out.join('\n');
+}
+
+export function formatDraftSummaryList(drafts: DraftRecord[]): string {
+  if (drafts.length === 0) return 'No locally persisted drafts found.';
+  const out: string[] = [
+    '='.repeat(72),
+    `LOCAL DRAFTS (${drafts.length} draft${drafts.length === 1 ? '' : 's'} — locally persisted ONLY, never sent)`,
+    '-'.repeat(72),
+  ];
+  for (const d of drafts) {
+    const approvedTag = d.approvedVersion ? ` | approved=v${d.approvedVersion}` : '';
+    out.push(
+      `  [${d.status.toUpperCase().padEnd(18)}] ${sanitizeTerminalText(d.draftId)} | ` +
+        `email=${sanitizeTerminalText(d.sourceEmailId)} | v${d.currentVersion}${approvedTag} | ` +
+        `from=${sanitizeTerminalText(d.sourceSenderRedacted)}`,
+    );
+    out.push(`                       subject=${sanitizeTerminalText(d.sourceSubjectRedacted)}`);
+  }
+  return out.join('\n');
+}
+
+export function formatDraftForReview(bundle: DraftBundle, sourceEmail?: Email): string {
+  const { draft, currentVersion: v } = bundle;
+  const out: string[] = [];
+  out.push('='.repeat(72));
+  out.push(
+    `DRAFT REVIEW  ${sanitizeTerminalText(draft.draftId)}  |  v${v.versionNumber}  |  [${draft.status.toUpperCase()}]`,
+  );
+  out.push('NOTE: Locally persisted draft ONLY — approving never sends an email.');
+  out.push('-'.repeat(72));
+  out.push('SOURCE EMAIL');
+  out.push(line('Email ID:', sanitizeTerminalText(draft.sourceEmailId)));
+  if (draft.sourceThreadId) out.push(line('Thread ID:', sanitizeTerminalText(draft.sourceThreadId)));
+  out.push(
+    line(
+      'From:',
+      sanitizeTerminalText(sourceEmail ? sourceEmail.from : draft.sourceSenderRedacted),
+    ),
+  );
+  out.push(
+    line(
+      'Subject:',
+      sanitizeTerminalText(sourceEmail ? sourceEmail.subject : draft.sourceSubjectRedacted),
+    ),
+  );
+  if (sourceEmail) {
+    out.push(line('Source preview:', sanitizeTerminalText(sourceEmail.body.slice(0, 180))));
+  }
+  out.push('-'.repeat(72));
+  out.push(`PROPOSED RESPONSE (v${v.versionNumber} | provider=${sanitizeTerminalText(v.providerName)} [${v.providerMode.toUpperCase()}])`);
+  out.push(line('To:', sanitizeTerminalText(v.recipient)));
+  out.push(line('Subject:', sanitizeTerminalText(v.subject)));
+  out.push(line('Confidence:', `${v.confidence.toFixed(2)}  |  Validation: ${v.validationPassed ? 'PASSED' : 'FAILED'}`));
+  out.push(line('Content hash:', v.contentHash));
+  out.push(line('Lock version:', String(draft.lockVersion)));
+  out.push(line('Explanation:', sanitizeTerminalText(v.explanation)));
+  if (v.revisionInstruction) {
+    out.push(line('Revision note:', sanitizeTerminalText(v.revisionInstruction)));
+  }
+  if (v.missingInformation.length > 0) {
+    out.push(line('Missing info:', v.missingInformation.map(sanitizeTerminalText).join(' | ')));
+  }
+  if (v.securityWarnings.length > 0) {
+    out.push(line('Warnings:', v.securityWarnings.map(sanitizeTerminalText).join(' | ')));
+  }
+  out.push('  Body:');
+  for (const bodyLine of sanitizeTerminalMultiline(v.body)) {
+    out.push(`    ${bodyLine}`);
+  }
+  return out.join('\n');
+}
+
+export function formatDraftVersionHistory(versions: DraftVersionRecord[]): string {
+  if (versions.length === 0) return 'No draft versions found.';
+  const out: string[] = [
+    '='.repeat(72),
+    `DRAFT VERSION HISTORY (${versions.length} version${versions.length === 1 ? '' : 's'})`,
+    '-'.repeat(72),
+  ];
+  for (const v of versions) {
+    const rev = v.revisionInstruction ? ` | revision="${sanitizeTerminalText(v.revisionInstruction)}"` : '';
+    out.push(
+      `  v${v.versionNumber} [${v.status.toUpperCase().padEnd(18)}] hash=${v.contentHash.slice(0, 12)}... | ` +
+        `to=${sanitizeTerminalText(v.recipient)} | conf=${v.confidence.toFixed(2)}${rev}`,
+    );
+    out.push(`     explanation: ${sanitizeTerminalText(v.explanation)}`);
+  }
+  return out.join('\n');
+}
+
+export function formatDraftDecisionHistory(decisions: DraftDecisionRecord[]): string {
+  if (decisions.length === 0) return 'No human review decisions recorded yet.';
+  const out: string[] = [
+    '='.repeat(72),
+    `DRAFT APPROVAL / DECISION HISTORY (${decisions.length} decision${decisions.length === 1 ? '' : 's'})`,
+    '-'.repeat(72),
+  ];
+  for (const d of decisions) {
+    const reason = d.reason ? ` | note="${sanitizeTerminalText(d.reason)}"` : '';
+    out.push(
+      `  #${String(d.id).padEnd(3)} ${d.decidedAt} | [${d.decision.toUpperCase().padEnd(18)}] v${d.versionNumber} ` +
+        `by=${sanitizeTerminalText(d.actor)} | hash=${d.versionContentHash.slice(0, 12)}...${reason}`,
     );
   }
   return out.join('\n');

@@ -8,6 +8,8 @@
  *    or send email automatically.
  */
 
+import type { DraftGenerationRequest } from '../drafts/types';
+
 export const AI_EMAIL_CATEGORIES = [
   'work',
   'personal',
@@ -129,6 +131,12 @@ export interface EmailIntelligenceProvider {
   readonly name: string;
   readonly mode: AiProviderMode;
   analyzeEmail(request: EmailIntelligenceRequest, options?: ProviderInvokeOptions): Promise<unknown>;
+  /**
+   * Optional context-aware draft generation & revision method.
+   * Return value is untrusted until validated against `DraftCandidateSchema` and
+   * `validateDraftCandidate`. Never triggers approval or email sending.
+   */
+  generateDraft?(request: DraftGenerationRequest, options?: ProviderInvokeOptions): Promise<unknown>;
 }
 
 export interface EmailIntelligenceConfig {
