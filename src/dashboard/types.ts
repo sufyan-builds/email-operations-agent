@@ -3,6 +3,7 @@
  * Local Operations Dashboard (127.0.0.1 only, offline mock mode).
  */
 import { z } from 'zod';
+import type { AiProviderStatusSummary } from '../ai/provider-factory';
 import type { AiProviderMode, EmailIntelligenceOutcome } from '../ai/types';
 import type { ExternalDraftStatusSummary } from '../drafts/external-draft-ledger';
 import type {
@@ -81,6 +82,7 @@ export interface DashboardOverviewResponse {
     emailSendingEnabled: false;
     realIntegrationsConnected: boolean;
   };
+  aiStatus: AiProviderStatusSummary;
   counts: {
     totalMockEmails: number;
     emailsProcessed: number;
@@ -180,6 +182,7 @@ export interface DashboardSettingsResponse {
   gmailReadOnly: boolean;
   aiProviderName: string;
   aiProviderMode: AiProviderMode;
+  aiStatus: AiProviderStatusSummary;
   simulationMode: boolean;
   emailSendingEnabled: false;
   realIntegrationsConnected: boolean;

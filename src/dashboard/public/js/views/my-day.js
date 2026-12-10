@@ -539,24 +539,33 @@ export async function renderMyDay(container, ctx) {
   rightCol.appendChild(activityCard);
 
   // 3d. Right rail: Practice Mode & Safety Status (plain language)
-  const isPractice = ov.mode?.simulationMode || !ov.mode?.realIntegrationsConnected;
+  const isMockInbox = ov.mode?.gmailMode !== 'live';
+  const aiStatus = ov.aiStatus;
+  const aiTone =
+    aiStatus?.connectivityState === 'connected_verified'
+      ? 'positive'
+      : aiStatus?.connectivityState === 'error'
+        ? 'danger'
+        : 'attention';
   const statusCard = el(
     'section',
     { className: 'card card-compact stack-sm' },
-    el('h3', { className: 'card-title', text: isPractice ? 'Practice Mode Status' : 'Connection & Safety' }),
+    el('h3', { className: 'card-title', text: isMockInbox ? 'Practice Mode Status' : 'Connection & Safety' }),
     el('p', {
       className: 'card-sub',
-      text: isPractice
-        ? 'You are exploring offline sample emails. Your real inbox is untouched.'
+      text: isMockInbox
+        ? 'You are working with offline sample emails. Your real inbox is untouched.'
         : 'Connected with strict safety checks enabled.',
     }),
     el(
       'dl',
       { className: 'meta-dl' },
       el('dt', { text: 'Inbox source' }),
-      el('dd', { text: `${isPractice ? 'Sample emails' : 'Connected Gmail'} (${ov.counts.totalMockEmails})` }),
+      el('dd', { text: `${isMockInbox ? 'Sample emails' : 'Connected Gmail'} (${ov.counts.totalMockEmails})` }),
+      el('dt', { text: 'Reply assistant' }),
+      el('dd', {}, badge(aiStatus?.statusLabel || 'Offline practice mode', aiTone)),
       el('dt', { text: 'Real Gmail' }),
-      el('dd', { text: ov.mode?.realIntegrationsConnected ? 'Connected' : 'Not connected' }),
+      el('dd', { text: isMockInbox ? 'Not connected' : 'Connected' }),
       el('dt', { text: 'Email sending' }),
       el('dd', {}, badge('Off — never sends', 'positive')),
     ),

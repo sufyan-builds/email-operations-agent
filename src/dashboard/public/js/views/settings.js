@@ -29,24 +29,35 @@ export async function renderSettings(container) {
 
   const root = el('div', { className: 'stack' });
 
-  // Truthful offline / practice status notice driven by backend response
+  // Truthful offline / practice / Gemini status notice driven by backend response
+  const aiStatus = data.aiStatus;
+  const isLiveAiOnly = data.gmailProviderMode === 'mock' && data.aiProviderMode === 'live';
+  const bannerClass =
+    aiStatus?.connectivityState === 'error'
+      ? 'alert alert-error'
+      : isLiveAiOnly || data.realIntegrationsConnected
+        ? 'alert alert-info'
+        : 'alert alert-warning';
+  const bannerHeading = isLiveAiOnly
+    ? `${aiStatus?.statusLabel || 'Gemini configured'} — sample inbox only`
+    : data.realIntegrationsConnected
+      ? 'Gmail connected with safety protections active'
+      : 'Practice mode — no real accounts connected';
+  const bannerText = isLiveAiOnly
+    ? aiStatus?.statusDetail || data.statusNotice
+    : data.realIntegrationsConnected
+      ? data.statusNotice
+      : 'Hazel is using offline sample emails so you can explore safely. Your real Gmail account is not connected, and no emails are ever sent.';
+
   root.appendChild(
     el(
       'div',
-      { className: data.realIntegrationsConnected ? 'alert alert-info' : 'alert alert-warning' },
+      { className: bannerClass },
       el(
         'div',
         { className: 'alert-content' },
-        el('strong', {
-          text: data.realIntegrationsConnected
-            ? 'Gmail connected with safety protections active'
-            : 'Practice mode — no real accounts connected',
-        }),
-        el('span', {
-          text: data.realIntegrationsConnected
-            ? data.statusNotice
-            : 'Hazel is using offline sample emails so you can explore safely. Your real Gmail account is not connected, and no emails are ever sent.',
-        }),
+        el('strong', { text: bannerHeading }),
+        el('span', { text: bannerText }),
       ),
     ),
   );
@@ -190,9 +201,14 @@ export async function renderSettings(container) {
 
   // 3. Connection Status (plain language, truthful, zero credential forms)
   const isMockGmail = data.gmailProviderMode === 'mock';
-  const isMockAi = data.aiProviderMode === 'mock';
   const snapCount = data.snapshotStatus ? data.snapshotStatus.messagesSynced : 0;
   const snapErrors = data.snapshotStatus ? data.snapshotStatus.failedMessages : 0;
+  const aiBadgeTone =
+    aiStatus?.connectivityState === 'connected_verified'
+      ? 'positive'
+      : aiStatus?.connectivityState === 'error'
+        ? 'danger'
+        : 'attention';
 
   const providerCard = el(
     'section',
@@ -200,7 +216,7 @@ export async function renderSettings(container) {
     el('h3', { className: 'card-title', text: 'Connection Status' }),
     el('p', {
       className: 'card-sub',
-      text: 'Shows whether Hazel is using offline sample emails or a real account. Connecting real accounts is disabled during practice mode.',
+      text: 'Shows whether Hazel is using offline sample emails or a live assistant. API keys are kept server-side only and never shown here.',
     }),
     el(
       'dl',
@@ -217,7 +233,7 @@ export async function renderSettings(container) {
       el(
         'dd',
         {},
-        badge(isMockAi ? 'Offline practice mode' : 'Connected', isMockAi ? 'attention' : 'positive'),
+        badge(aiStatus?.statusLabel || 'Offline practice mode', aiBadgeTone),
       ),
       el('dt', { text: 'Loaded emails' }),
       el('dd', {
@@ -272,7 +288,15 @@ export async function renderSettings(container) {
         el('dt', { text: 'Mailbox provider' }),
         el('dd', { text: `${data.gmailProviderName} (${data.gmailProviderMode} mode)` }),
         el('dt', { text: 'AI provider' }),
-        el('dd', { text: `${data.aiProviderName} (${data.aiProviderMode} mode)` }),
+        el('dd', { text: `${data.aiProviderName} (${data.aiProviderMode} mode • ${aiStatus?.model || 'default'})` }),
+        el('dt', { text: 'AI connectivity' }),
+        el('dd', { text: `${aiStatus?.connectivityState || 'offline_mock'} (API key configured: ${aiStatus?.apiKeyConfigured ? 'yes' : 'no'})` }),
+        el('dt', { text: 'AI session usage' }),
+        el('dd', {
+          text: aiStatus?.usage
+            ? `${aiStatus.usage.totalCalls} calls (${aiStatus.usage.succeededCalls} ok, ${aiStatus.usage.failedCalls} failed) • ${aiStatus.usage.totalTokens} tokens`
+            : '0 calls • 0 tokens',
+        }),
         el('dt', { text: 'Google OAuth state' }),
         el('dd', { className: 'mono', text: data.oauthStatus.state }),
         el('dt', { text: 'OAuth detail' }),

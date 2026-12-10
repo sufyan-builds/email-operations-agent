@@ -70,7 +70,7 @@ const SECRET_PATTERNS: Array<{ re: RegExp; replacement: string }> = [
   },
   // Generic key=value / key: value credential assignments (including JSON `"access_token":"..."`)
   {
-    re: /(["']?\b(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?token|code[_-]?verifier|token|client[_-]?secret|password|passwd|secret|private[_-]?key|cookie)\b["']?)(\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;'"`}\]]+)/gi,
+    re: /(["']?\b(?:gemini[_-]?api[_-]?key|api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?token|code[_-]?verifier|token|client[_-]?secret|password|passwd|secret|private[_-]?key|cookie)\b["']?)(\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;'"`}\]]+)/gi,
     replacement: '$1$2[REDACTED]',
   },
 ];
@@ -78,7 +78,7 @@ const SECRET_PATTERNS: Array<{ re: RegExp; replacement: string }> = [
 const EMAIL_IN_TEXT_RE = /\b([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/g;
 
 const SENSITIVE_KEY_RE =
-  /^(body|raw|rawbody|draft|drafttext|draftresponse|password|passwd|secret|token|accesstoken|refreshtoken|idtoken|sessiontoken|codeverifier|authcode|apikey|xapikey|xgoogapikey|clientsecret|authorization|proxyauthorization|cookie|setcookie|credential|credentials|privatekey|jwt)$/i;
+  /^(body|raw|rawbody|draft|drafttext|draftresponse|password|passwd|secret|token|accesstoken|refreshtoken|idtoken|sessiontoken|codeverifier|authcode|apikey|geminiapikey|xapikey|xgoogapikey|clientsecret|authorization|proxyauthorization|cookie|setcookie|credential|credentials|privatekey|jwt)$/i;
 
 /**
  * Computes a deterministic SHA-256 hex digest of an email's normalized fields.

@@ -25,8 +25,12 @@ import {
   EmailIntelligenceService,
   mapIntelligenceToTriageRecommendation,
 } from '../ai/intelligence-service';
-import { MockEmailIntelligenceProvider } from '../ai/mock-provider';
-import type { EmailIntelligenceConfig, EmailIntelligenceOutcome } from '../ai/types';
+import { createAiProviderFromConfig, describeAiProviderStatus } from '../ai/provider-factory';
+import type {
+  EmailIntelligenceConfig,
+  EmailIntelligenceOutcome,
+  EmailIntelligenceProvider,
+} from '../ai/types';
 import type { ApprovalProvider } from '../approval/approval';
 import { loadRuntimeConfig, type RuntimeSafetyConfig } from '../config/runtime-config';
 import { EmailDraftingService } from '../drafts/draft-service';
@@ -165,8 +169,8 @@ export interface DashboardServiceOptions {
   store?: SqliteMailOpsStore;
   /** Optional injected mock Gmail provider (for tests). */
   gmailProvider?: MockGmailProvider;
-  /** Optional injected mock AI provider (for tests). */
-  aiProvider?: MockEmailIntelligenceProvider;
+  /** Optional injected AI provider (defaults to runtimeConfig.aiProvider: mock or gemini). */
+  aiProvider?: EmailIntelligenceProvider;
   /** Optional AI intelligence config overrides. */
   aiConfig?: Partial<EmailIntelligenceConfig>;
   /** Optional validated runtime safety config (defaults to `loadRuntimeConfig()`). */
@@ -185,7 +189,7 @@ export class DashboardService {
   readonly externalDraftLedger: SqliteExternalDraftLedger;
   readonly pipeline: EmailOperationsPipeline;
   readonly mailbox: GmailMailboxService;
-  readonly aiProvider: MockEmailIntelligenceProvider;
+  readonly aiProvider: EmailIntelligenceProvider;
   readonly intelligence: EmailIntelligenceService;
   readonly draftService: EmailDraftingService;
   readonly runtimeConfig: RuntimeSafetyConfig;
@@ -213,8 +217,13 @@ export class DashboardService {
     this.snapshotStore = new SqliteMailboxSnapshotStore(this.store);
     this.externalDraftLedger = new SqliteExternalDraftLedger(this.store);
 
-    this.aiProvider = opts.aiProvider ?? new MockEmailIntelligenceProvider();
-    this.intelligence = new EmailIntelligenceService(this.aiProvider, opts.aiConfig);
+    this.aiProvider = opts.aiProvider ?? createAiProviderFromConfig(this.runtimeConfig);
+    this.intelligence = new EmailIntelligenceService(this.aiProvider, {
+      timeoutMs: this.runtimeConfig.aiTimeoutMs,
+      reviewConfidenceThreshold: this.runtimeConfig.aiReviewConfidenceThreshold,
+      highConfidenceThreshold: this.runtimeConfig.aiHighConfidenceThreshold,
+      ...opts.aiConfig,
+    });
     this.pipeline = new EmailOperationsPipeline({
       approval: new DeferredDashboardApprovalProvider(),
       store: this.store,
@@ -238,6 +247,7 @@ export class DashboardService {
       store: this.store,
       aiProvider: this.aiProvider,
       intelligenceService: this.intelligence,
+      draftTimeoutMs: this.runtimeConfig.aiTimeoutMs,
     });
 
     this.appVersion = readPackageVersion();
@@ -260,12 +270,13 @@ export class DashboardService {
 
   /**
    * Seeds SQLite snapshots ONCE at server startup in offline mock mode if empty.
-   * Never runs for live providers and never runs during GET requests.
+   * When a live AI provider (e.g. Gemini) is active, seeds ONLY mock mailbox messages
+   * without invoking live AI calls on startup — AI analysis runs only on explicit action.
    */
   async ensureInitialMockSnapshotIfConfigured(): Promise<void> {
     if (!this.bootstrapMockSnapshots) return;
     if (this.snapshotStore.hasMessages()) return;
-    await this.refreshMailboxSnapshot({ analyze: true });
+    await this.refreshMailboxSnapshot({ analyze: this.aiProvider.mode === 'mock' });
   }
 
   /**
@@ -465,6 +476,7 @@ export class DashboardService {
     ).length;
 
     const isMock = this.mailbox.provider.mode === 'mock' && this.aiProvider.mode === 'mock';
+    const aiStatus = describeAiProviderStatus(this.aiProvider, this.runtimeConfig);
 
     return {
       mode: {
@@ -479,6 +491,7 @@ export class DashboardService {
         emailSendingEnabled: false,
         realIntegrationsConnected: !isMock,
       },
+      aiStatus,
       counts: {
         totalMockEmails: messages.length,
         emailsProcessed: records.length,
@@ -963,6 +976,14 @@ export class DashboardService {
     const oauthStatus = await this.mailbox.getAuthStatus();
     const snapshotStatus = this.snapshotStore.getSyncState();
     const isMock = this.mailbox.provider.mode === 'mock' && this.aiProvider.mode === 'mock';
+    const aiStatus = describeAiProviderStatus(this.aiProvider, this.runtimeConfig);
+
+    const statusNotice = isMock
+      ? 'Offline local simulation mode. Real Gmail API, Google OAuth, and external LLM integrations are not connected.'
+      : this.mailbox.provider.mode === 'mock'
+        ? `${aiStatus.statusLabel} (${aiStatus.model}) with offline sample emails. Real Gmail is not connected and emails are never sent.`
+        : 'Live provider configured under DRY_RUN safety guard; email sending remains permanently disabled.';
+
     return {
       appName: 'Hazel MailOps — Local Operations Dashboard',
       appVersion: this.appVersion,
@@ -975,15 +996,14 @@ export class DashboardService {
       gmailReadOnly: this.mailbox.provider.capabilities.readOnly,
       aiProviderName: this.aiProvider.name,
       aiProviderMode: this.aiProvider.mode,
+      aiStatus,
       simulationMode: isMock || this.runtimeConfig.dryRun,
       emailSendingEnabled: false,
       realIntegrationsConnected: !isMock,
       databaseLocationDisplay: this.dbLocationDisplay,
       oauthStatus,
       snapshotStatus,
-      statusNotice: isMock
-        ? 'Offline local simulation mode. Real Gmail API, Google OAuth, and external LLM integrations are not connected.'
-        : 'Live provider configured under DRY_RUN safety guard; email sending remains permanently disabled.',
+      statusNotice,
     };
   }
 }

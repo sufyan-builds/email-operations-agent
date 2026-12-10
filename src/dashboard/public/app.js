@@ -73,11 +73,22 @@ function updateShellMeta(overviewData) {
   }
 
   const mode = overviewData.mode;
+  const aiStatus = overviewData.aiStatus;
   if (mode) {
     const headerLabel = document.getElementById('header-mode-label');
     const sideTitle = document.getElementById('sidebar-mode-title');
     const sideSub = document.getElementById('sidebar-mode-sub');
-    if (mode.simulationMode || !mode.realIntegrationsConnected) {
+    if (mode.gmailMode === 'mock' && mode.aiMode === 'live') {
+      const stateLabel =
+        aiStatus?.connectivityState === 'connected_verified'
+          ? 'Gemini Connected'
+          : aiStatus?.connectivityState === 'error'
+            ? 'Gemini Error'
+            : 'Gemini Configured';
+      if (headerLabel) headerLabel.textContent = `${stateLabel} • Sample Inbox • No Emails Sent`;
+      if (sideTitle) sideTitle.textContent = stateLabel;
+      if (sideSub) sideSub.textContent = 'Sample emails • Nothing is sent';
+    } else if (mode.simulationMode || !mode.realIntegrationsConnected) {
       if (headerLabel) headerLabel.textContent = 'Practice Mode • No Emails Sent';
       if (sideTitle) sideTitle.textContent = 'Practice Mode';
       if (sideSub) sideSub.textContent = 'Sample emails • Nothing is sent';

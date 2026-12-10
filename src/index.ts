@@ -17,8 +17,13 @@
 import 'reflect-metadata';
 import * as readline from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
+import { loadLocalEnvFile } from './config/env-loader';
+import { loadRuntimeConfig } from './config/runtime-config';
 import { MockEmailIntelligenceProvider } from './ai/mock-provider';
-import type { EmailIntelligenceConfig } from './ai/types';
+import { createAiProviderFromConfig } from './ai/provider-factory';
+import type { EmailIntelligenceConfig, EmailIntelligenceProvider } from './ai/types';
+
+loadLocalEnvFile();
 import { EmailDraftingService } from './drafts/draft-service';
 import { DraftWorkflowError } from './drafts/types';
 import { SAMPLE_EMAILS } from './email/samples';
@@ -81,22 +86,30 @@ function resolveAiConfigFromEnv(): Partial<EmailIntelligenceConfig> {
   };
 }
 
-function shouldUseMockAi(defaultEnabled: boolean, aiFlag?: boolean): boolean {
-  if (typeof aiFlag === 'boolean') return aiFlag;
+function resolveAiProviderForCli(defaultEnabled: boolean, aiFlag?: boolean): EmailIntelligenceProvider | null {
+  if (aiFlag === false) return null;
   const envProvider = process.env.MAILOPS_AI_PROVIDER?.trim().toLowerCase();
-  if (envProvider === 'off' || envProvider === 'none' || envProvider === 'disabled') return false;
-  if (envProvider === 'mock') return true;
-  return defaultEnabled;
+  if (envProvider === 'off' || envProvider === 'none' || envProvider === 'disabled') {
+    return aiFlag === true ? new MockEmailIntelligenceProvider() : null;
+  }
+  if (envProvider === 'gemini') {
+    const runtimeConfig = loadRuntimeConfig(process.env);
+    return createAiProviderFromConfig(runtimeConfig, process.env);
+  }
+  if (envProvider === 'mock' || aiFlag === true || defaultEnabled) {
+    return new MockEmailIntelligenceProvider();
+  }
+  return null;
 }
 
 async function runAll(answer: 'approved' | 'rejected', cliDbPath?: string, aiFlag?: boolean) {
   const store = new SqliteMailOpsStore(cliDbPath?.trim() || ':memory:');
   try {
-    const useAi = shouldUseMockAi(false, aiFlag);
+    const aiProvider = resolveAiProviderForCli(false, aiFlag);
     const pipeline = new EmailOperationsPipeline({
       approval: new StaticApprovalProvider(answer),
       store,
-      ...(useAi ? { aiProvider: new MockEmailIntelligenceProvider(), aiConfig: resolveAiConfigFromEnv() } : {}),
+      ...(aiProvider ? { aiProvider, aiConfig: resolveAiConfigFromEnv() } : {}),
     });
     console.log(`\nDemo mode: every approval request is automatically ${answer.toUpperCase()}.`);
     for (const email of SAMPLE_EMAILS) {
@@ -289,7 +302,8 @@ async function runDraftReviewMenu(
 async function interactive(cliDbPath?: string, aiFlag?: boolean) {
   const dbPath = resolveInteractiveDbPath(cliDbPath);
   const store = new SqliteMailOpsStore(dbPath);
-  const useAi = shouldUseMockAi(true, aiFlag);
+  const configuredProvider = resolveAiProviderForCli(true, aiFlag);
+  const useAi = configuredProvider !== null;
   const rl = readline.createInterface({ input: stdin, output: stdout });
   try {
     const recovered = store.recoverInterruptedRuns();
@@ -298,7 +312,7 @@ async function interactive(cliDbPath?: string, aiFlag?: boolean) {
         `\nRecovered ${recovered.recoveredCount} interrupted run(s) from previous session (marked retryable).`,
       );
     }
-    const aiProvider = new MockEmailIntelligenceProvider();
+    const aiProvider = configuredProvider ?? new MockEmailIntelligenceProvider();
     const aiConfig = resolveAiConfigFromEnv();
     const pipeline = new EmailOperationsPipeline({
       approval: new CliApprovalProvider(),
@@ -317,9 +331,15 @@ async function interactive(cliDbPath?: string, aiFlag?: boolean) {
       );
     }
 
+    const aiLabel = !useAi
+      ? 'rules-only'
+      : aiProvider.mode === 'live'
+        ? `${aiProvider.name} (live)`
+        : 'mock-offline';
+
     for (;;) {
       console.log(
-        `\nEmail Operations Agent  (all actions are SIMULATED | AI: ${useAi ? 'mock-offline' : 'rules-only'} | DB: ${dbPath})`,
+        `\nEmail Operations Agent  (all actions are SIMULATED | AI: ${aiLabel} | DB: ${dbPath})`,
       );
       SAMPLE_EMAILS.forEach((e, i) => console.log(`  ${i + 1}. [${e.id}] ${e.subject}`));
       console.log('  c. Enter a custom email');

@@ -8,8 +8,11 @@
  * Runs completely offline with deterministic mock Gmail and mock AI providers.
  */
 import 'reflect-metadata';
+import { loadLocalEnvFile } from '../config/env-loader';
 import { loadRuntimeConfig } from '../config/runtime-config';
 import { DASHBOARD_BIND_HOST, startDashboardServer } from './server';
+
+loadLocalEnvFile();
 
 function parseArgs(argv: string[]): { port: number; dbPath: string; runtimeConfig: ReturnType<typeof loadRuntimeConfig> } {
   const runtimeConfig = loadRuntimeConfig(process.env);
@@ -47,11 +50,17 @@ async function main(): Promise<void> {
     runtimeConfig,
   });
 
+  const aiLine =
+    runtimeConfig.aiProvider === 'gemini'
+      ? `Gemini (${runtimeConfig.geminiModel}) — configured (no live call on startup)`
+      : 'Offline Mock (deterministic)';
+
   console.log('\nHazel MailOps — Local Operations Dashboard');
   console.log('='.repeat(64));
   console.log(`  URL        : ${running.url}`);
   console.log(`  Bind host  : ${running.host} (localhost-only)`);
-  console.log(`  Mode       : OFFLINE MOCK | SIMULATION ONLY | NO EMAILS SENT`);
+  console.log(`  Inbox      : OFFLINE MOCK (sample emails) | NO EMAILS SENT`);
+  console.log(`  AI         : ${aiLine}`);
   console.log(`  Database   : ${dbPath === ':memory:' ? ':memory:' : dbPath}`);
   console.log('='.repeat(64));
   console.log('Press Ctrl+C to stop the local dashboard server.\n');

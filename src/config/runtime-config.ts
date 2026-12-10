@@ -20,6 +20,8 @@ export const DEFAULT_RUNTIME_DASHBOARD_HOST = '127.0.0.1' as const;
 export const DEFAULT_RUNTIME_DASHBOARD_PORT = 4173;
 export const DEFAULT_RUNTIME_APPROVAL_TIMEOUT_MS = 120_000;
 export const MAX_RUNTIME_APPROVAL_TIMEOUT_MS = 295_000;
+export const DEFAULT_GEMINI_MODEL_NAME = 'gemini-3.5-flash-lite';
+const SAFE_MODEL_NAME_RE = /^[a-z0-9][a-z0-9._-]{1,63}$/i;
 
 export type RuntimeExternalOperation = 'create_gmail_draft' | 'send_email' | 'modify_mailbox';
 
@@ -52,10 +54,14 @@ export interface RuntimeSafetyConfig {
   readonly dashboardHost: '127.0.0.1';
   readonly dashboardPort: number;
   readonly approvalTimeoutMs: number;
-  readonly aiProvider: 'mock' | 'off';
+  readonly aiProvider: 'mock' | 'gemini' | 'off';
   readonly aiTimeoutMs: number;
   readonly aiReviewConfidenceThreshold: number;
   readonly aiHighConfidenceThreshold: number;
+  readonly geminiModel: string;
+  readonly geminiMaxOutputTokens: number;
+  readonly geminiMaxRetries: number;
+  readonly geminiMaxConcurrency: number;
   readonly gmailProvider: 'mock';
   readonly gmailPageSize: number;
   readonly gmailMaxPages: number;
@@ -120,10 +126,14 @@ const RuntimeConfigSchema = z
     dashboardHost: z.literal('127.0.0.1'),
     dashboardPort: z.number().int().min(1).max(65535),
     approvalTimeoutMs: z.number().int().min(1_000).max(MAX_RUNTIME_APPROVAL_TIMEOUT_MS),
-    aiProvider: z.enum(['mock', 'off']),
+    aiProvider: z.enum(['mock', 'gemini', 'off']),
     aiTimeoutMs: z.number().int().min(100).max(60_000),
     aiReviewConfidenceThreshold: z.number().min(0).max(1),
     aiHighConfidenceThreshold: z.number().min(0).max(1),
+    geminiModel: z.string().trim().regex(SAFE_MODEL_NAME_RE, 'Invalid GEMINI_MODEL identifier.'),
+    geminiMaxOutputTokens: z.number().int().min(128).max(4_096),
+    geminiMaxRetries: z.number().int().min(0).max(3),
+    geminiMaxConcurrency: z.number().int().min(1).max(5),
     gmailProvider: z.enum(['mock']),
     gmailPageSize: z.number().int().min(1).max(100),
     gmailMaxPages: z.number().int().min(1).max(100),
@@ -201,11 +211,16 @@ export function loadRuntimeConfig(env: EnvRecord = process.env): RuntimeSafetyCo
       { integer: true, min: 1_000, max: MAX_RUNTIME_APPROVAL_TIMEOUT_MS },
     ),
     aiProvider: normalizedAiProvider,
-    aiTimeoutMs: parseStrictNumber(env.AI_TIMEOUT_MS, 'AI_TIMEOUT_MS', 5_000, {
-      integer: true,
-      min: 100,
-      max: 60_000,
-    }),
+    aiTimeoutMs: parseStrictNumber(
+      env.AI_TIMEOUT_MS,
+      'AI_TIMEOUT_MS',
+      normalizedAiProvider === 'gemini' ? 15_000 : 5_000,
+      {
+        integer: true,
+        min: 100,
+        max: 60_000,
+      },
+    ),
     aiReviewConfidenceThreshold: parseStrictNumber(
       env.AI_REVIEW_CONFIDENCE_THRESHOLD,
       'AI_REVIEW_CONFIDENCE_THRESHOLD',
@@ -217,6 +232,25 @@ export function loadRuntimeConfig(env: EnvRecord = process.env): RuntimeSafetyCo
       'AI_HIGH_CONFIDENCE_THRESHOLD',
       0.75,
       { min: 0, max: 1 },
+    ),
+    geminiModel: env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL_NAME,
+    geminiMaxOutputTokens: parseStrictNumber(
+      env.GEMINI_MAX_OUTPUT_TOKENS,
+      'GEMINI_MAX_OUTPUT_TOKENS',
+      1_024,
+      { integer: true, min: 128, max: 4_096 },
+    ),
+    geminiMaxRetries: parseStrictNumber(
+      env.GEMINI_MAX_RETRIES,
+      'GEMINI_MAX_RETRIES',
+      2,
+      { integer: true, min: 0, max: 3 },
+    ),
+    geminiMaxConcurrency: parseStrictNumber(
+      env.GEMINI_MAX_CONCURRENCY,
+      'GEMINI_MAX_CONCURRENCY',
+      2,
+      { integer: true, min: 1, max: 5 },
     ),
     gmailProvider: rawGmailProvider,
     gmailPageSize: parseStrictNumber(env.GMAIL_PAGE_SIZE, 'GMAIL_PAGE_SIZE', 10, {
