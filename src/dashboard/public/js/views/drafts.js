@@ -22,6 +22,7 @@ import {
   formatConfidenceBand,
   formatDecision,
   formatDraftStatus,
+  formatExternalSyncStatus,
   validateReviewerNameClient,
 } from '../copy.js';
 import { clearNode, el, formatDateTime, formatShortDate, parseSender } from '../dom.js';
@@ -102,6 +103,8 @@ async function loadDraftReviewStudio(draftId, detailPane) {
   const draft = bundle.draft;
   const ver = bundle.currentVersion;
   const statusInfo = formatDraftStatus(draft.status);
+  const extSync = data.externalSync || { status: 'local_only' };
+  const extSyncInfo = formatExternalSyncStatus(extSync.status);
   const confBand = formatConfidenceBand(ver.confidence, false);
   const sourceSender = parseSender(data.sourceEmail?.from || draft.sourceSenderRedacted);
 
@@ -136,7 +139,8 @@ async function loadDraftReviewStudio(draftId, detailPane) {
           { className: 'row-wrap' },
           badge(statusInfo.label, statusInfo.tone),
           badge(`Version ${ver.versionNumber} of ${bundle.versions.length}`, 'neutral'),
-          badge('Local Draft Only — Never Sent Automatically', 'info'),
+          badge(extSyncInfo.label, extSyncInfo.tone),
+          badge('Never Sent Automatically', 'info'),
           ver.validationPassed
             ? badge('Safety checks passed', 'positive', 'check')
             : badge('Validation warnings', 'danger', 'alert'),
@@ -183,10 +187,26 @@ async function loadDraftReviewStudio(draftId, detailPane) {
     originalPanel.appendChild(el('div', { className: 'prose-box', text: data.sourceEmail.body }));
   } else {
     originalPanel.appendChild(
-      el('p', {
-        className: 'card-sub',
-        text: `Source email "${draft.sourceSubjectRedacted}" was created outside the sample Gmail fixture set.`,
-      }),
+      el(
+        'div',
+        { className: 'alert alert-warning' },
+        el('div', {
+          className: 'alert-content',
+          text:
+            data.sourceEmailWarning ||
+            `Source email "${draft.sourceSubjectRedacted}" was not found in the local mailbox snapshot.`,
+        }),
+      ),
+    );
+  }
+
+  if (data.threadContextWarning) {
+    originalPanel.appendChild(
+      el(
+        'div',
+        { className: 'alert alert-warning' },
+        el('div', { className: 'alert-content', text: data.threadContextWarning }),
+      ),
     );
   }
 
@@ -628,17 +648,35 @@ async function loadDraftReviewStudio(draftId, detailPane) {
     decisionBar.appendChild(revisionDrawer);
     decisionBar.appendChild(rejectDrawer);
   } else if (draft.status === 'approved') {
+    const syncAlertClass =
+      extSync.status === 'sync_failed'
+        ? 'alert alert-error'
+        : extSync.status === 'sync_uncertain'
+          ? 'alert alert-warning'
+          : 'alert alert-success';
+    const syncHeading =
+      extSync.status === 'gmail_draft_created'
+        ? `Version ${draft.approvedVersion} approved — Gmail draft created (not sent)`
+        : extSync.status === 'sync_failed'
+          ? `Version ${draft.approvedVersion} approved locally — Gmail draft sync failed`
+          : extSync.status === 'sync_uncertain'
+            ? `Version ${draft.approvedVersion} approved locally — Gmail draft sync unconfirmed`
+            : `Version ${draft.approvedVersion} approved locally (not in Gmail, not sent)`;
+    const syncDetail =
+      extSync.status === 'gmail_draft_created'
+        ? `External Gmail draft ID: ${extSync.externalDraftId}. Emails are never sent automatically.`
+        : extSync.status === 'sync_failed' || extSync.status === 'sync_uncertain'
+          ? extSync.lastErrorMessage || 'Reconcile or retry synchronization when a live Gmail connection is active.'
+          : 'Approved locally in SQLite only — this is NOT a Gmail draft yet and will never be sent automatically. Creating a revision produces a new unapproved version.';
     decisionBar.appendChild(
       el(
         'div',
-        { className: 'alert alert-success' },
+        { className: syncAlertClass },
         el(
           'div',
           { className: 'alert-content' },
-          el('strong', { text: `Version ${draft.approvedVersion} approved locally (not sent)` }),
-          el('span', {
-            text: 'Approved versions are immutable. If you want to change the wording, create a new version — it will require a fresh approval.',
-          }),
+          el('strong', { text: syncHeading }),
+          el('span', { text: syncDetail }),
         ),
         el('button', {
           type: 'button',

@@ -9,6 +9,7 @@
  */
 import { GmailProviderError } from './errors';
 import { MOCK_GMAIL_MESSAGES, MOCK_MAILBOX_METADATA } from './fixtures';
+import { decodeGmailBodyData } from './normalizer';
 import { GMAIL_READONLY_SCOPE } from './oauth';
 import type {
   GmailListMessagesParams,
@@ -112,7 +113,7 @@ function messageMatchesQuery(msg: RawGmailMessage, query: string): boolean {
   if (!q) return true;
   const headersText = (msg.payload?.headers ?? []).map((h) => `${h.name}: ${h.value}`).join(' ');
   const snippet = msg.snippet ?? '';
-  const bodyData = msg.payload?.body?.encoding === 'utf8' ? (msg.payload.body.data ?? '') : '';
+  const bodyData = decodeGmailBodyData(msg.payload?.body);
   return `${headersText} ${snippet} ${bodyData}`.toLowerCase().includes(q);
 }
 

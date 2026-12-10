@@ -490,6 +490,8 @@ export class MockEmailIntelligenceProvider implements EmailIntelligenceProvider 
   readonly mode = 'mock' as const;
   private readonly model: string;
   private readonly opts: MockProviderOptions;
+  private analyzeCalls = 0;
+  private draftCalls = 0;
 
   constructor(opts: MockProviderOptions = {}) {
     this.opts = opts;
@@ -497,7 +499,12 @@ export class MockEmailIntelligenceProvider implements EmailIntelligenceProvider 
     this.model = opts.model ?? 'mock-mailops-v1';
   }
 
+  getCallCounts(): { analyzeEmail: number; generateDraft: number } {
+    return { analyzeEmail: this.analyzeCalls, generateDraft: this.draftCalls };
+  }
+
   async analyzeEmail(request: EmailIntelligenceRequest, options?: ProviderInvokeOptions): Promise<unknown> {
+    this.analyzeCalls++;
     const start = Date.now();
     if (this.opts.simulateDelayMs && this.opts.simulateDelayMs > 0) {
       await sleepWithAbort(this.opts.simulateDelayMs, options?.signal);
@@ -548,6 +555,7 @@ export class MockEmailIntelligenceProvider implements EmailIntelligenceProvider 
   }
 
   async generateDraft(request: DraftGenerationRequest, options?: ProviderInvokeOptions): Promise<unknown> {
+    this.draftCalls++;
     const start = Date.now();
     const delayMs = this.opts.simulateDraftDelayMs ?? this.opts.simulateDelayMs;
     if (delayMs && delayMs > 0) {

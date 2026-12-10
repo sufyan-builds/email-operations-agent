@@ -9,12 +9,27 @@
  * "Execution" here only touches in-memory arrays (a fake outbox / queues).
  * NOTHING is sent and no real mailbox or external system is touched.
  */
+import { extractEmailAddress } from '../drafts/validation';
 import { ActionType, Email, ExecutionResult, PolicyDecision } from '../types';
+
+/**
+ * Formats a reply subject safely: strips forbidden header control chars and
+ * ensures `Re:` is never duplicated (e.g. `Re: Re: Foo` -> `Re: Foo`).
+ */
+export function formatReplySubject(rawSubject: string): string {
+  // eslint-disable-next-line no-control-regex
+  const cleaned = rawSubject.replace(/[\r\n\x00-\x1F\x7F]+/g, ' ').trim();
+  if (!cleaned) return 'Re: (no subject)';
+  const stripped = cleaned.replace(/^(re\s*:\s*)+/i, '').trim();
+  return stripped ? `Re: ${stripped}` : 'Re: (no subject)';
+}
 
 interface LedgerEntry {
   email: Email;
   decision: PolicyDecision;
   draftText?: string;
+  recipient?: string;
+  subject?: string;
   label?: string;
   approval: 'pending' | 'approved' | 'rejected' | 'invalid';
   consumed: boolean;
@@ -33,7 +48,7 @@ export class ActionExecutor {
     runId: string,
     email: Email,
     decision: PolicyDecision,
-    extras: { draftText?: string; label?: string } = {},
+    extras: { draftText?: string; recipient?: string; subject?: string; label?: string } = {},
   ): void {
     this.ledger.set(runId, { email, decision, ...extras, approval: 'pending', consumed: false });
   }
@@ -91,15 +106,29 @@ export class ActionExecutor {
     try {
       let detail: string;
       switch (action) {
-        case 'draft_reply':
+        case 'draft_reply': {
           if (!entry.draftText) throw new Error('no draft text available');
+          const rawRecipient = entry.recipient !== undefined ? entry.recipient : entry.email.from;
+          if (/[\r\n\x00-\x1F\x7F]/.test(rawRecipient) || !extractEmailAddress(rawRecipient)) {
+            throw new Error('invalid or unsafe reply recipient');
+          }
+          const resolvedSubject =
+            entry.subject !== undefined
+              ? (() => {
+                  if (/[\r\n\x00-\x1F\x7F]/.test(entry.subject) || !entry.subject.trim()) {
+                    throw new Error('invalid or unsafe reply subject');
+                  }
+                  return entry.subject.trim().replace(/^(re\s*:\s*){2,}/i, 'Re: ');
+                })()
+              : formatReplySubject(entry.email.subject);
           this.simulatedOutbox.push({
-            to: entry.email.from,
-            subject: `Re: ${entry.email.subject}`,
+            to: rawRecipient.trim(),
+            subject: resolvedSubject,
             body: entry.draftText,
           });
-          detail = `SIMULATED: reply to ${entry.email.from} placed in simulated outbox (not really sent).`;
+          detail = `SIMULATED: reply to ${rawRecipient.trim()} placed in simulated outbox (not really sent).`;
           break;
+        }
         case 'flag_for_review':
           this.reviewQueue.push({ emailId: entry.email.id, reason: entry.decision.reasons.join(' ') });
           detail = 'SIMULATED: email added to the human review queue.';

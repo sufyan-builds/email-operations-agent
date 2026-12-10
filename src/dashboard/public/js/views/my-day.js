@@ -65,6 +65,31 @@ export async function renderMyDay(container, ctx) {
 
   const root = el('div', { className: 'stack' });
 
+  // Surface partial or failed mailbox snapshot sync errors honestly
+  if (ov.snapshotStatus && (ov.snapshotStatus.state === 'partial_error' || ov.snapshotStatus.state === 'failed')) {
+    root.appendChild(
+      el(
+        'div',
+        { className: ov.snapshotStatus.state === 'failed' ? 'alert alert-error' : 'alert alert-warning', attrs: { role: 'alert' } },
+        el(
+          'div',
+          { className: 'alert-content' },
+          el('strong', {
+            text:
+              ov.snapshotStatus.state === 'failed'
+                ? 'Mailbox sync failed'
+                : `Mailbox sync completed with ${ov.snapshotStatus.failedMessages} partial error(s)`,
+          }),
+          el('span', {
+            text:
+              ov.snapshotStatus.lastErrorMessage ||
+              'Some messages could not be retrieved or analyzed cleanly. Check Security & Audit for details.',
+          }),
+        ),
+      ),
+    );
+  }
+
   // 1. Calm daily greeting hero
   const greetingText = state.reviewerName ? `${getTimeGreeting()}, ${state.reviewerName}` : getTimeGreeting();
   const focusSummary =
@@ -540,6 +565,7 @@ export async function renderMyDay(container, ctx) {
   rightCol.appendChild(activityCard);
 
   // 3d. Right rail: Local Mode & Sync Snapshot
+  const isMock = ov.mode?.gmailMode === 'mock' && ov.mode?.aiMode === 'mock';
   const statusCard = el(
     'section',
     { className: 'card card-compact stack-sm' },
@@ -548,13 +574,15 @@ export async function renderMyDay(container, ctx) {
       'dl',
       { className: 'meta-dl' },
       el('dt', { text: 'Mailbox source' }),
-      el('dd', { text: `Simulated (${ov.counts.totalMockEmails} sample emails)` }),
+      el('dd', { text: `${isMock ? 'Simulated' : 'Connected'} (${ov.counts.totalMockEmails} cached messages)` }),
       el('dt', { text: 'Synced records' }),
       el('dd', { text: `${ov.counts.emailsProcessed} saved in SQLite` }),
+      el('dt', { text: 'Safety barrier' }),
+      el('dd', {}, badge(ov.mode?.dryRun ? 'DRY_RUN active' : 'Live guard checked', ov.mode?.dryRun ? 'positive' : 'attention')),
       el('dt', { text: 'Email sending' }),
       el('dd', {}, badge('Disabled (local only)', 'positive')),
       el('dt', { text: 'Live integrations' }),
-      el('dd', { text: 'Not connected' }),
+      el('dd', { text: ov.mode?.realIntegrationsConnected ? 'Connected' : 'Not connected' }),
     ),
     el('button', {
       type: 'button',

@@ -6,7 +6,7 @@
  * permission errors, invalid responses, pagination loops, missing messages).
  * All error messages are redacted before exposure so secrets/tokens never leak.
  */
-import { redactSensitiveText } from '../persistence/redact';
+import { redactErrorMessage, redactSensitiveText } from '../persistence/redact';
 
 export type GmailProviderErrorCode =
   | 'AUTH_ERROR'
@@ -76,19 +76,17 @@ export function normalizeProviderError(
   if (err instanceof GmailProviderError) {
     return err;
   }
+  const safeMsg = redactErrorMessage(err, 240);
   if (timedOut) {
     return new GmailProviderError({
       code: 'TIMEOUT',
       providerName,
-      message: err instanceof Error ? err.message : 'Gmail provider request timed out.',
-      cause: err,
+      message: safeMsg || 'Gmail provider request timed out.',
     });
   }
-  const msg = err instanceof Error ? err.message : String(err);
   return new GmailProviderError({
     code: 'SERVICE_UNAVAILABLE',
     providerName,
-    message: msg || 'Unknown Gmail provider error.',
-    cause: err,
+    message: safeMsg || 'Unknown Gmail provider error.',
   });
 }

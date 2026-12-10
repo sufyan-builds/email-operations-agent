@@ -39,6 +39,7 @@ const SAFE_HEADER_ALLOWLIST = new Set([
   'message-id',
   'reply-to',
   'in-reply-to',
+  'references',
   'auto-submitted',
   'list-unsubscribe',
   'precedence',
@@ -158,9 +159,19 @@ export function validateMailboxMetadata(
   };
 }
 
+function decodeSafeCodePoint(code: number): string {
+  if (!Number.isInteger(code)) return ' ';
+  if (code === 9 || code === 10 || code === 13) return String.fromCodePoint(code);
+  if (code < 0x20 || code > 0x10ffff) return ' ';
+  // Reject UTF-16 surrogate range and DEL
+  if ((code >= 0xd800 && code <= 0xdfff) || code === 0x7f) return ' ';
+  return String.fromCodePoint(code);
+}
+
 /**
  * Converts untrusted HTML email content to bounded plain text.
  * Strips scripts, styles, head elements, HTML comments, and all markup tags.
+ * Decodes named, decimal, and hexadecimal HTML entities safely without re-parsing HTML.
  */
 export function htmlToPlainText(html: string): string {
   let out = html
@@ -170,17 +181,17 @@ export function htmlToPlainText(html: string): string {
     .replace(/<\/(p|div|li|tr|h[1-6]|blockquote|section|article)>/gi, '\n')
     .replace(/<[^>]+>/g, ' ');
 
+  // Decode named + numeric (decimal & hexadecimal) entities; decode &amp; last
+  // so double-encoded entities like &amp;lt; stay literal &lt; instead of becoming tags.
   out = out
     .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&#(\d+);/g, (_m, dec: string) => {
-      const code = Number(dec);
-      return Number.isFinite(code) && code >= 32 && code <= 0x10ffff ? String.fromCodePoint(code) : ' ';
-    });
+    .replace(/&#x([0-9a-fA-F]{1,6});/g, (_m, hex: string) => decodeSafeCodePoint(Number.parseInt(hex, 16)))
+    .replace(/&#(\d{1,7});/g, (_m, dec: string) => decodeSafeCodePoint(Number.parseInt(dec, 10)))
+    .replace(/&amp;/gi, '&');
 
   return out
     .replace(/\r\n/g, '\n')
@@ -191,17 +202,44 @@ export function htmlToPlainText(html: string): string {
     .trim();
 }
 
-function decodeBodyData(body: RawGmailMessageBody | undefined): string {
+const BASE64URL_RE = /^[A-Za-z0-9\-_]+={0,2}$/;
+
+/**
+ * Decodes Gmail API v1 message body payloads.
+ *
+ * Per Gmail API v1, `body.data` is base64url-encoded by default (with NO `encoding`
+ * field present in real API responses). Explicit `encoding: 'utf8'` is supported only
+ * for legacy/offline plain-string fixtures.
+ */
+export function decodeGmailBodyData(
+  body: RawGmailMessageBody | undefined,
+  warnings?: string[],
+): string {
   if (!body?.data) return '';
-  if (body.encoding === 'base64url') {
-    try {
-      const normalized = body.data.replace(/-/g, '+').replace(/_/g, '/');
-      return Buffer.from(normalized, 'base64').toString('utf8');
-    } catch {
-      return '';
-    }
+
+  // Legacy offline fixture compatibility when explicitly marked utf8
+  if (body.encoding === 'utf8') {
+    return body.data;
   }
-  return body.data;
+
+  // Standard Gmail API v1 default: base64url (also when encoding === 'base64url' or omitted)
+  const compact = body.data.replace(/\s+/g, '');
+  if (!compact) return '';
+  if (!BASE64URL_RE.test(compact) || compact.length % 4 === 1) {
+    warnings?.push('Malformed base64url message body data ignored safely.');
+    return '';
+  }
+
+  try {
+    const padded = compact
+      .replace(/-/g, '+')
+      .replace(/_/g, '/')
+      .padEnd(compact.length + ((4 - (compact.length % 4)) % 4), '=');
+    return Buffer.from(padded, 'base64').toString('utf8');
+  } catch {
+    warnings?.push('Failed to decode base64url message body data.');
+    return '';
+  }
 }
 
 /** Strips dangerous null/C0 control bytes while preserving newlines and tabs for triage/injection checks. */
@@ -250,12 +288,18 @@ interface ExtractedMimeContent {
   plainParts: string[];
   htmlParts: string[];
   attachments: GmailAttachmentMetadata[];
+  warnings: string[];
 }
 
 function walkParts(part: RawGmailMessagePart | undefined, acc: ExtractedMimeContent, depth = 0): void {
-  if (!part || depth > 8) return;
+  if (!part) return;
+  if (depth > 12) {
+    acc.warnings.push('Deeply nested MIME structure truncated at depth limit.');
+    return;
+  }
 
-  const mimeType = (part.mimeType ?? '').toLowerCase();
+  const rawMime = (part.mimeType ?? '').trim().toLowerCase();
+  const mimeType = rawMime.split(';')[0]?.trim() ?? '';
   const filename = part.filename?.trim();
 
   // Record attachment metadata only — never read or decode attachment content bytes.
@@ -270,13 +314,13 @@ function walkParts(part: RawGmailMessagePart | undefined, acc: ExtractedMimeCont
   }
 
   if (mimeType === 'text/plain') {
-    const text = decodeBodyData(part.body);
+    const text = decodeGmailBodyData(part.body, acc.warnings);
     if (text.trim()) acc.plainParts.push(text);
   } else if (mimeType === 'text/html') {
-    const html = decodeBodyData(part.body);
+    const html = decodeGmailBodyData(part.body, acc.warnings);
     if (html.trim()) acc.htmlParts.push(html);
   } else if (!mimeType && part.body?.data && (!part.parts || part.parts.length === 0)) {
-    const text = decodeBodyData(part.body);
+    const text = decodeGmailBodyData(part.body, acc.warnings);
     if (text.trim()) acc.plainParts.push(text);
   }
 
@@ -328,7 +372,7 @@ export function normalizeGmailMessage(
   if (ts.warning) warnings.push(ts.warning);
 
   // Extract body (prefer plain text; convert HTML to plain text; fallback to snippet) and attachment metadata only.
-  const extracted: ExtractedMimeContent = { plainParts: [], htmlParts: [], attachments: [] };
+  const extracted: ExtractedMimeContent = { plainParts: [], htmlParts: [], attachments: [], warnings };
   walkParts(raw.payload, extracted);
 
   let rawBodyText = '';

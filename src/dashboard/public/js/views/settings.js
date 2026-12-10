@@ -29,18 +29,20 @@ export async function renderSettings(container) {
 
   const root = el('div', { className: 'stack' });
 
-  // Truthful offline / simulated status notice
+  // Truthful offline / simulated status notice driven by backend response
   root.appendChild(
     el(
       'div',
-      { className: 'alert alert-warning' },
+      { className: data.realIntegrationsConnected ? 'alert alert-info' : 'alert alert-warning' },
       el(
         'div',
         { className: 'alert-content' },
-        el('strong', { text: 'Offline local simulation mode — real integrations are not connected' }),
-        el('span', {
-          text: 'Hazel is currently running with deterministic simulated Gmail and AI providers. No Google OAuth credentials, live API keys, or real email-sending capabilities are active.',
+        el('strong', {
+          text: data.realIntegrationsConnected
+            ? 'Live provider connected under safety guards'
+            : 'Offline local simulation mode — real integrations are not connected',
         }),
+        el('span', { text: data.statusNotice }),
       ),
     ),
   );
@@ -195,13 +197,46 @@ export async function renderSettings(container) {
       'dl',
       { className: 'meta-dl' },
       el('dt', { text: 'Mailbox provider' }),
-      el('dd', {}, badge('Simulated (Read-Only)', 'attention'), ' ', el('span', { className: 'priority-row-meta', text: data.gmailProviderName })),
+      el(
+        'dd',
+        {},
+        badge(
+          data.gmailProviderMode === 'mock' ? 'Simulated (Read-Only)' : 'Live (Read-Only)',
+          data.gmailProviderMode === 'mock' ? 'attention' : 'positive',
+        ),
+        ' ',
+        el('span', { className: 'priority-row-meta', text: data.gmailProviderName }),
+      ),
       el('dt', { text: 'AI intelligence' }),
-      el('dd', {}, badge('Simulated (Offline Mock)', 'attention'), ' ', el('span', { className: 'priority-row-meta', text: data.aiProviderName })),
+      el(
+        'dd',
+        {},
+        badge(
+          data.aiProviderMode === 'mock' ? 'Simulated (Offline Mock)' : 'Live Provider',
+          data.aiProviderMode === 'mock' ? 'attention' : 'positive',
+        ),
+        ' ',
+        el('span', { className: 'priority-row-meta', text: data.aiProviderName }),
+      ),
       el('dt', { text: 'Google OAuth' }),
-      el('dd', {}, badge('Not connected', 'neutral'), ' ', el('span', { className: 'priority-row-meta', text: data.oauthStatus.state })),
+      el(
+        'dd',
+        {},
+        badge(data.oauthStatus.configured ? data.oauthStatus.state : 'Not connected', data.oauthStatus.configured ? 'info' : 'neutral'),
+        ' ',
+        el('span', { className: 'priority-row-meta', text: data.oauthStatus.state }),
+      ),
       el('dt', { text: 'OAuth detail' }),
       el('dd', { text: data.oauthStatus.message }),
+      el('dt', { text: 'Snapshot cache' }),
+      el(
+        'dd',
+        {
+          text: data.snapshotStatus
+            ? `${data.snapshotStatus.state} (${data.snapshotStatus.messagesSynced} messages cached, ${data.snapshotStatus.failedMessages} errors)`
+            : 'Unavailable',
+        },
+      ),
       el('dt', { text: 'Planned initial scope' }),
       el('dd', { className: 'mono', text: (data.oauthStatus.scopes || []).join(', ') || 'gmail.readonly (future)' }),
     ),
@@ -220,6 +255,10 @@ export async function renderSettings(container) {
     el(
       'dl',
       { className: 'meta-dl' },
+      el('dt', { text: 'DRY_RUN guard' }),
+      el('dd', {}, badge(data.dryRun ? 'Enabled (blocks external writes)' : 'Disabled', data.dryRun ? 'positive' : 'attention')),
+      el('dt', { text: 'External draft writes' }),
+      el('dd', {}, badge(data.allowExternalWrites ? 'Opted in (guarded)' : 'Disabled by default', data.allowExternalWrites ? 'attention' : 'positive')),
       el('dt', { text: 'Email sending' }),
       el('dd', {}, badge('Permanently disabled', 'positive')),
       el('dt', { text: 'Human approval' }),

@@ -17,9 +17,10 @@ import * as http from 'node:http';
 import * as path from 'node:path';
 import { URL } from 'node:url';
 import type { ZodType } from 'zod';
+import { RuntimeSafetyGuardError } from '../config/runtime-config';
 import { DRAFT_STATUSES, DraftWorkflowError, type DraftStatus } from '../drafts/types';
 import { GmailProviderError } from '../gmail/errors';
-import { redactSensitiveText } from '../persistence/redact';
+import { redactErrorMessage, redactSensitiveText } from '../persistence/redact';
 import { DashboardService, type DashboardServiceOptions } from './dashboard-service';
 import {
   ApproveDraftPayloadSchema,
@@ -112,16 +113,37 @@ export function assertLocalhostBindHost(host: string): '127.0.0.1' {
   return DASHBOARD_BIND_HOST;
 }
 
-function isAllowedHostHeader(rawHost: string | undefined): boolean {
+export function isAllowedHostHeader(rawHost: string | undefined, boundPort: number): boolean {
   if (!rawHost) return false;
   const trimmed = rawHost.trim().toLowerCase();
-  return /^(127\.0\.0\.1|localhost)(:\d{1,5})?$/.test(trimmed);
+  return trimmed === `127.0.0.1:${boundPort}` || trimmed === `localhost:${boundPort}`;
 }
 
-function isAllowedOriginHeader(rawOrigin: string | undefined): boolean {
+/**
+ * Validates the HTTP `Origin` header strictly against the exact bound local dashboard
+ * origin (`http://127.0.0.1:<boundPort>` or `http://localhost:<boundPort>`).
+ * Rejects other local ports, spoofed host prefixes/suffixes, HTTPS, credentials, and paths.
+ */
+export function isAllowedOriginHeader(rawOrigin: string | undefined, boundPort: number): boolean {
   if (!rawOrigin) return true;
-  const trimmed = rawOrigin.trim().toLowerCase();
-  return /^http:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?$/.test(trimmed);
+  const trimmed = rawOrigin.trim();
+  if (!trimmed || /[\s\x00-\x1F\x7F]/.test(trimmed)) return false;
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+
+  if (parsed.protocol !== 'http:') return false;
+  if (parsed.username || parsed.password) return false;
+  if (parsed.search || parsed.hash) return false;
+  if (parsed.pathname !== '/' && parsed.pathname !== '') return false;
+
+  const host = parsed.hostname.toLowerCase();
+  if (host !== '127.0.0.1' && host !== 'localhost') return false;
+  return parsed.port === String(boundPort);
 }
 
 function hasPathTraversalAttempt(rawUrl: string): boolean {
@@ -215,6 +237,9 @@ function mapDomainError(err: unknown): { statusCode: number; code: string; messa
   if (err instanceof HttpRequestError) {
     return { statusCode: err.statusCode, code: err.code, message: err.message, details: err.details };
   }
+  if (err instanceof RuntimeSafetyGuardError) {
+    return { statusCode: 403, code: err.code, message: redactSensitiveText(err.message, 240) };
+  }
   if (err instanceof DraftWorkflowError) {
     const statusByCode: Record<DraftWorkflowError['code'], number> = {
       DRAFT_NOT_FOUND: 404,
@@ -238,7 +263,7 @@ function mapDomainError(err: unknown): { statusCode: number; code: string; messa
   return {
     statusCode: 500,
     code: 'INTERNAL_ERROR',
-    message: err instanceof Error ? redactSensitiveText(err.message, 200) : 'Unexpected local server error.',
+    message: redactErrorMessage(err, 220) || 'Unexpected local server error.',
   };
 }
 
@@ -265,15 +290,21 @@ export async function startDashboardServer(opts: DashboardServerOptions = {}): P
   const publicDir = resolvePublicDir(opts.publicDir);
   const ownsService = !opts.service;
   const service = opts.service ?? new DashboardService(opts);
+  let activePort = requestedPort;
 
   const server = http.createServer(async (req, res) => {
     try {
       const rawUrl = req.url ?? '/';
       const method = (req.method ?? 'GET').toUpperCase();
 
-      // 1. Host header validation (DNS-rebinding defense)
-      if (!isAllowedHostHeader(req.headers.host)) {
-        return sendError(res, 403, 'FORBIDDEN_HOST', 'Requests are accepted only via localhost / 127.0.0.1.');
+      // 1. Strict bound Host header validation (DNS-rebinding defense)
+      if (!isAllowedHostHeader(req.headers.host, activePort)) {
+        return sendError(
+          res,
+          403,
+          'FORBIDDEN_HOST',
+          `Requests are accepted only via 127.0.0.1:${activePort} or localhost:${activePort}.`,
+        );
       }
 
       // 2. Reject path traversal attempts early before routing
@@ -281,7 +312,7 @@ export async function startDashboardServer(opts: DashboardServerOptions = {}): P
         return sendError(res, 400, 'INVALID_PATH', 'Path traversal or disallowed path encoding is forbidden.');
       }
 
-      const url = new URL(rawUrl, `http://${bindHost}`);
+      const url = new URL(rawUrl, `http://${bindHost}:${activePort}`);
       const pathname = url.pathname;
 
       // 3. Method enforcement & CSRF protection on state-changing requests
@@ -296,8 +327,13 @@ export async function startDashboardServer(opts: DashboardServerOptions = {}): P
         if (String(req.headers['sec-fetch-site'] ?? '').toLowerCase() === 'cross-site') {
           return sendError(res, 403, 'CSRF_BLOCKED', 'Cross-site requests are blocked.');
         }
-        if (!isAllowedOriginHeader(req.headers.origin)) {
-          return sendError(res, 403, 'CSRF_BLOCKED', 'Cross-origin requests are blocked.');
+        if (!isAllowedOriginHeader(req.headers.origin, activePort)) {
+          return sendError(
+            res,
+            403,
+            'CSRF_BLOCKED',
+            `Cross-origin or non-matching local port request blocked (expected bound port ${activePort}).`,
+          );
         }
         if (req.headers['x-mailops-request'] !== '1') {
           return sendError(
@@ -332,8 +368,14 @@ export async function startDashboardServer(opts: DashboardServerOptions = {}): P
 
         if (method === 'POST' && pathname === '/api/inbox/sync') {
           await readStrictJsonBody(req, EmptyObjectPayloadSchema);
-          const syncResult = await service.syncMockInbox();
-          return sendJson(res, 200, { syncResult });
+          const result = await service.syncMockInbox();
+          return sendJson(res, 200, result);
+        }
+
+        if (method === 'POST' && pathname === '/api/inbox/refresh') {
+          await readStrictJsonBody(req, EmptyObjectPayloadSchema);
+          const snapshotStatus = await service.refreshMailboxSnapshot({ analyze: true });
+          return sendJson(res, 200, { snapshotStatus });
         }
 
         if (method === 'GET' && pathname === '/api/ai-analyses') {
@@ -478,6 +520,9 @@ export async function startDashboardServer(opts: DashboardServerOptions = {}): P
     }
   });
 
+  // Seed offline mock snapshots ONCE at startup (never on GET; skipped for live providers)
+  await service.ensureInitialMockSnapshotIfConfigured();
+
   await new Promise<void>((resolve, reject) => {
     const onError = (err: Error) => {
       server.off('listening', onListening);
@@ -503,6 +548,7 @@ export async function startDashboardServer(opts: DashboardServerOptions = {}): P
   }
 
   const boundPort = addr.port;
+  activePort = boundPort;
   return {
     host: DASHBOARD_BIND_HOST,
     port: boundPort,

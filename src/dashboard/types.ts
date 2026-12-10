@@ -1,9 +1,10 @@
 /**
  * Strict Zod request schemas and sanitized response contracts for the
- * Phase 6 Local Operations Dashboard (127.0.0.1 only, offline mock mode).
+ * Local Operations Dashboard (127.0.0.1 only, offline mock mode).
  */
 import { z } from 'zod';
-import type { EmailIntelligenceOutcome } from '../ai/types';
+import type { AiProviderMode, EmailIntelligenceOutcome } from '../ai/types';
+import type { ExternalDraftStatusSummary } from '../drafts/external-draft-ledger';
 import type {
   DraftBundle,
   DraftDecisionHistoryEntry,
@@ -11,7 +12,13 @@ import type {
   DraftStatus,
 } from '../drafts/types';
 import type { GmailAuthStatus } from '../gmail/oauth';
-import type { GmailMailboxMetadata, GmailSyncStatus, NormalizedGmailMessage } from '../gmail/types';
+import type {
+  GmailMailboxMetadata,
+  GmailProviderMode,
+  GmailSyncStatus,
+  NormalizedGmailMessage,
+} from '../gmail/types';
+import type { PersistedMailboxSyncState } from '../persistence/mailbox-snapshot-store';
 import type { AuditEvent, ProcessingRecord } from '../persistence/types';
 import type { PolicyDecision } from '../types';
 
@@ -57,16 +64,22 @@ export const EmptyObjectPayloadSchema = z.object({}).strict();
 
 export type AuditLogScope = 'all' | 'mailbox' | 'ai' | 'draft' | 'approval' | 'policy' | 'errors';
 
+export interface DashboardDraftSummary extends DraftRecord {
+  externalSync: ExternalDraftStatusSummary;
+}
+
 export interface DashboardOverviewResponse {
   mode: {
     gmailProvider: string;
-    gmailMode: 'mock';
-    gmailReadOnly: true;
+    gmailMode: GmailProviderMode;
+    gmailReadOnly: boolean;
     aiProvider: string;
-    aiMode: 'mock';
-    simulationMode: true;
+    aiMode: AiProviderMode;
+    dryRun: boolean;
+    allowExternalWrites: boolean;
+    simulationMode: boolean;
     emailSendingEnabled: false;
-    realIntegrationsConnected: false;
+    realIntegrationsConnected: boolean;
   };
   counts: {
     totalMockEmails: number;
@@ -81,6 +94,7 @@ export interface DashboardOverviewResponse {
   };
   mailbox: GmailMailboxMetadata;
   syncStatus: GmailSyncStatus;
+  snapshotStatus: PersistedMailboxSyncState;
   recentActivity: AuditEvent[];
 }
 
@@ -97,7 +111,7 @@ export interface DashboardInboxItem {
   attachmentCount: number;
   bodyFormat: NormalizedGmailMessage['bodyFormat'];
   ai: {
-    status: EmailIntelligenceOutcome['status'];
+    status: EmailIntelligenceOutcome['status'] | 'not_analyzed';
     category: string;
     priority: string;
     intent: string;
@@ -114,6 +128,7 @@ export interface DashboardInboxItem {
     status: DraftStatus;
     currentVersion: number;
     approvedVersion: number | null;
+    externalSyncStatus: ExternalDraftStatusSummary['status'];
   } | null;
 }
 
@@ -126,6 +141,7 @@ export interface DashboardMessageDetailResponse {
   policyPreview: PolicyDecision;
   processingRecord: ProcessingRecord | null;
   draft: DraftRecord | null;
+  externalSync: ExternalDraftStatusSummary | null;
 }
 
 export interface DashboardAiAnalysisItem {
@@ -146,6 +162,9 @@ export interface DashboardDraftDetailResponse {
   sourceEmail: NormalizedGmailMessage | null;
   threadContext: NormalizedGmailMessage[];
   intelligence: EmailIntelligenceOutcome | null;
+  externalSync: ExternalDraftStatusSummary;
+  sourceEmailWarning: string | null;
+  threadContextWarning: string | null;
   localOnlyNotice: string;
 }
 
@@ -154,15 +173,20 @@ export interface DashboardSettingsResponse {
   appVersion: string;
   nodeVersion: string;
   bindHost: '127.0.0.1';
+  dryRun: boolean;
+  allowExternalWrites: boolean;
   gmailProviderName: string;
-  gmailProviderMode: 'mock';
-  gmailReadOnly: true;
+  gmailProviderMode: GmailProviderMode;
+  gmailReadOnly: boolean;
   aiProviderName: string;
-  aiProviderMode: 'mock';
-  simulationMode: true;
+  aiProviderMode: AiProviderMode;
+  simulationMode: boolean;
   emailSendingEnabled: false;
-  realIntegrationsConnected: false;
+  realIntegrationsConnected: boolean;
   databaseLocationDisplay: string;
   oauthStatus: GmailAuthStatus;
+  snapshotStatus: PersistedMailboxSyncState;
   statusNotice: string;
 }
+
+export type DashboardApprovalHistoryItem = DraftDecisionHistoryEntry;

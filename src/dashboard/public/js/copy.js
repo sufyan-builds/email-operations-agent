@@ -125,6 +125,12 @@ const AUDIT_EVENT_LABELS = {
   draft_version_created: { title: 'Created revised draft version', tone: 'info' },
   draft_approval_blocked: { title: 'Blocked unsafe draft or approval attempt', tone: 'danger' },
   draft_recovered: { title: 'Recovered incomplete draft on startup', tone: 'attention' },
+  draft_external_claim_started: { title: 'Reserved approved draft for sync', tone: 'info' },
+  draft_external_claim_blocked: { title: 'Blocked unauthorized external draft sync', tone: 'danger' },
+  draft_external_sync_succeeded: { title: 'Created Gmail draft (not sent)', tone: 'positive' },
+  draft_external_sync_failed: { title: 'Gmail draft sync failed safely', tone: 'danger' },
+  draft_external_sync_uncertain: { title: 'Gmail draft sync status unconfirmed', tone: 'attention' },
+  draft_external_claim_recovered: { title: 'Recovered interrupted external draft claim', tone: 'attention' },
   policy_decision_produced: { title: 'Safety policy evaluated', tone: 'neutral' },
   processing_blocked: { title: 'Blocked automated action for safety', tone: 'danger' },
   approval_required: { title: 'Paused for human approval', tone: 'attention' },
@@ -153,6 +159,18 @@ export function formatIntent(intent) {
 
 export function formatRecommendedAction(action) {
   return ACTION_INFO[action] || { label: 'Needs your review', tone: 'attention' };
+}
+
+const EXTERNAL_SYNC_INFO = {
+  local_only: { label: 'Local draft only (not in Gmail)', tone: 'neutral' },
+  claiming: { label: 'Syncing draft to Gmail…', tone: 'info' },
+  gmail_draft_created: { label: 'Gmail draft created (not sent)', tone: 'positive' },
+  sync_failed: { label: 'Gmail draft sync failed', tone: 'danger' },
+  sync_uncertain: { label: 'Gmail draft status unconfirmed', tone: 'attention' },
+};
+
+export function formatExternalSyncStatus(status) {
+  return EXTERNAL_SYNC_INFO[status] || EXTERNAL_SYNC_INFO.local_only;
 }
 
 export function formatDraftStatus(status) {

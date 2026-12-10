@@ -1080,6 +1080,22 @@ export function verifyApprovedDraftForActionExecutor(params: {
     return { authorized: false, reason: 'No matching explicit human approval decision record found for this version and hash.' };
   }
 
+  const sourceAddr = extractEmailAddress(sourceEmail.from);
+  const draftAddr = extractEmailAddress(currentVersion.recipient);
+  if (!sourceAddr || !draftAddr || draftAddr !== sourceAddr) {
+    return {
+      authorized: false,
+      reason: 'Approved draft recipient does not match the source email sender.',
+    };
+  }
+  const approvedScan = scanForInjection(currentVersion.subject, currentVersion.body, currentVersion.recipient);
+  if (approvedScan.suspicious) {
+    return {
+      authorized: false,
+      reason: `Approved draft failed pre-execution security scan (${approvedScan.matches.join(', ')}).`,
+    };
+  }
+
   const policyDecision = evaluateAction(sourceEmail, triage, 'draft_reply');
   if (policyDecision.verdict !== 'require_approval') {
     return {
@@ -1088,7 +1104,11 @@ export function verifyApprovedDraftForActionExecutor(params: {
     };
   }
 
-  executor.authorize(runId, sourceEmail, policyDecision, { draftText: currentVersion.body });
+  executor.authorize(runId, sourceEmail, policyDecision, {
+    draftText: currentVersion.body,
+    recipient: currentVersion.recipient,
+    subject: currentVersion.subject,
+  });
   executor.recordApproval(runId, 'approved');
   return { authorized: true, policyDecision };
 }

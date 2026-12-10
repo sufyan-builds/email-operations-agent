@@ -8,23 +8,22 @@
  * Runs completely offline with deterministic mock Gmail and mock AI providers.
  */
 import 'reflect-metadata';
-import { DEFAULT_DB_PATH } from '../persistence/sqlite-store';
-import { DASHBOARD_BIND_HOST, DEFAULT_DASHBOARD_PORT, startDashboardServer } from './server';
+import { loadRuntimeConfig } from '../config/runtime-config';
+import { DASHBOARD_BIND_HOST, startDashboardServer } from './server';
 
-function parseArgs(argv: string[]): { port: number; dbPath: string } {
-  let port = Number(process.env.MAILOPS_DASHBOARD_PORT ?? DEFAULT_DASHBOARD_PORT);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    port = DEFAULT_DASHBOARD_PORT;
-  }
-  let dbPath = process.env.MAILOPS_DB_PATH?.trim() || DEFAULT_DB_PATH;
+function parseArgs(argv: string[]): { port: number; dbPath: string; runtimeConfig: ReturnType<typeof loadRuntimeConfig> } {
+  const runtimeConfig = loadRuntimeConfig(process.env);
+  let port = runtimeConfig.dashboardPort;
+  let dbPath = runtimeConfig.dbPath;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--port' && argv[i + 1]) {
       const parsed = Number(argv[++i]);
-      if (Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535) {
-        port = parsed;
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+        throw new Error(`Invalid --port "${argv[i]}". Expected an integer between 1 and 65535.`);
       }
+      port = parsed;
     } else if (arg === '--db' && argv[i + 1]) {
       dbPath = argv[++i];
     } else if (arg === '--host' && argv[i + 1]) {
@@ -36,15 +35,16 @@ function parseArgs(argv: string[]): { port: number; dbPath: string } {
       }
     }
   }
-  return { port, dbPath };
+  return { port, dbPath, runtimeConfig };
 }
 
 async function main(): Promise<void> {
-  const { port, dbPath } = parseArgs(process.argv.slice(2));
+  const { port, dbPath, runtimeConfig } = parseArgs(process.argv.slice(2));
   const running = await startDashboardServer({
     host: DASHBOARD_BIND_HOST,
     port,
     dbPath,
+    runtimeConfig,
   });
 
   console.log('\nHazel MailOps — Local Operations Dashboard');

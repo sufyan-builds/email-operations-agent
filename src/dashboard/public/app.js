@@ -77,10 +77,14 @@ function updateShellMeta(overviewData) {
     const headerLabel = document.getElementById('header-mode-label');
     const sideTitle = document.getElementById('sidebar-mode-title');
     const sideSub = document.getElementById('sidebar-mode-sub');
-    if (mode.simulationMode) {
-      if (headerLabel) headerLabel.textContent = 'Simulated Mode • Local Only';
+    if (mode.simulationMode || !mode.realIntegrationsConnected) {
+      if (headerLabel) headerLabel.textContent = mode.dryRun ? 'Simulated Mode • DRY_RUN' : 'Simulated Mode • Local Only';
       if (sideTitle) sideTitle.textContent = 'Simulated Mode';
       if (sideSub) sideSub.textContent = 'Local only • No emails sent';
+    } else {
+      if (headerLabel) headerLabel.textContent = mode.dryRun ? 'Connected • DRY_RUN' : 'Connected • No Sending';
+      if (sideTitle) sideTitle.textContent = 'Connected';
+      if (sideSub) sideSub.textContent = mode.dryRun ? 'Read-only • DRY_RUN active' : 'Human approval required';
     }
   }
 }
