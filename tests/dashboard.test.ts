@@ -410,10 +410,41 @@ describe('Phase 6 — Localhost Dashboard Security Controls', () => {
     expect(htmlRes.headers.get('x-content-type-options')).toBe('nosniff');
     expect(htmlRes.headers.get('x-frame-options')).toBe('DENY');
 
-    // Verify frontend client uses zero unsafe DOM injection sinks or inline style attributes
-    const appJs = fs.readFileSync(path.resolve(process.cwd(), 'src', 'dashboard', 'public', 'app.js'), 'utf8');
-    expect(appJs).not.toMatch(/\.innerHTML\b|\.outerHTML\b|insertAdjacentHTML|document\.write|eval\(|new Function/);
-    expect(appJs).not.toMatch(/attrs:\s*\{[^}]*\bstyle\s*:/);
+    // Verify modular static assets (tokens.css and ES modules) are allowlisted and served securely
+    const tokensRes = await fetch(`${dash.url}/tokens.css`);
+    expect(tokensRes.status).toBe(200);
+    expect(tokensRes.headers.get('content-type')).toContain('text/css');
+    expect(tokensRes.headers.get('x-content-type-options')).toBe('nosniff');
+
+    const viewModuleRes = await fetch(`${dash.url}/js/views/my-day.js`);
+    expect(viewModuleRes.status).toBe(200);
+    expect(viewModuleRes.headers.get('content-type')).toContain('application/javascript');
+    expect(viewModuleRes.headers.get('content-security-policy') ?? '').toContain("script-src 'self'");
+
+    // Verify ALL frontend JS and HTML assets use zero unsafe DOM injection sinks or inline style attributes
+    const publicRoot = path.resolve(process.cwd(), 'src', 'dashboard', 'public');
+    const collectFiles = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...collectFiles(full));
+        else out.push(full);
+      }
+      return out;
+    };
+    const publicFiles = collectFiles(publicRoot);
+    const jsFiles = publicFiles.filter((f) => f.endsWith('.js'));
+    expect(jsFiles.length).toBeGreaterThanOrEqual(14);
+    for (const file of jsFiles) {
+      const src = fs.readFileSync(file, 'utf8');
+      expect(src, `Unsafe DOM sink found in ${file}`).not.toMatch(
+        /\.innerHTML\b|\.outerHTML\b|insertAdjacentHTML|document\.write|eval\(|new Function/,
+      );
+      expect(src, `Inline style attribute found in ${file}`).not.toMatch(/attrs:\s*\{[^}]*\bstyle\s*:/);
+    }
+    const htmlSrc = fs.readFileSync(path.join(publicRoot, 'index.html'), 'utf8');
+    expect(htmlSrc).not.toMatch(/\sstyle\s*=/i);
+    expect(htmlSrc).not.toMatch(/<script[^>]*>[^<]+<\/script>/i);
 
     // API serves XSS payload strictly as application/json with nosniff
     const msgRes = await fetch(`${dash.url}/api/inbox/gmail-msg-xss-01`);

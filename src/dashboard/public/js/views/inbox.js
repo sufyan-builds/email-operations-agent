@@ -1,0 +1,605 @@
+/**
+ * Inbox view — Flicker-free conversation queue + calm reading pane with thread context,
+ * plain-language AI guidance, security callouts, and 1-click draft handoff.
+ */
+import { apiGet, apiPost } from '../api.js';
+import { avatar, badge, disclosure, emptyState, showFeedback, skeletonPane } from '../components.js';
+import {
+  formatCategory,
+  formatConfidenceBand,
+  formatDraftStatus,
+  formatIntent,
+  formatPolicyVerdict,
+  formatPriority,
+  formatRecommendedAction,
+} from '../copy.js';
+import { clearNode, el, formatDateTime, formatShortDate, parseSender, svgIcon } from '../dom.js';
+import { buildHash, navigateTo, state } from '../state.js';
+
+let activeInboxCtx = null;
+let inboxSplitEl = null;
+let inboxQueueEl = null;
+let inboxDetailEl = null;
+let inboxDetailSeq = 0;
+
+function matchesQuickFilter(item, quick) {
+  if (quick === 'attention') {
+    return (
+      item.securityWarnings.length > 0 ||
+      item.ai.priority === 'critical' ||
+      item.ai.priority === 'high' ||
+      item.ai.reviewRequired
+    );
+  }
+  if (quick === 'reply') {
+    return (
+      item.securityWarnings.length === 0 &&
+      (item.ai.suggestedNextAction === 'reply_needed' || item.ai.suggestedNextAction === 'follow_up_later')
+    );
+  }
+  if (quick === 'security') {
+    return item.securityWarnings.length > 0;
+  }
+  return true;
+}
+
+function updateSelectedQueueHighlight(messageId) {
+  if (!inboxQueueEl) return;
+  for (const btn of inboxQueueEl.querySelectorAll('.queue-item')) {
+    const isSel = btn.dataset.messageId === messageId;
+    btn.classList.toggle('selected', isSel);
+    if (isSel) btn.setAttribute('aria-current', 'true');
+    else btn.removeAttribute('aria-current');
+  }
+}
+
+export function isInboxMounted() {
+  return Boolean(inboxSplitEl && inboxDetailEl && document.body.contains(inboxSplitEl));
+}
+
+export async function selectInboxMessageInPlace(messageId) {
+  if (!isInboxMounted()) return false;
+  state.selectedMessageId = messageId;
+  updateSelectedQueueHighlight(messageId);
+
+  if (messageId) {
+    inboxSplitEl.classList.toggle('mobile-detail-open', state.mobileDetailOpen);
+    await loadMessageDetail(messageId, inboxDetailEl);
+  } else {
+    inboxSplitEl.classList.remove('mobile-detail-open');
+    clearNode(inboxDetailEl);
+    inboxDetailEl.appendChild(
+      emptyState({
+        title: 'Select a conversation',
+        description: 'Choose any message from the inbox list to read the thread and see Hazel’s recommendations.',
+      }),
+    );
+  }
+  return true;
+}
+
+async function loadMessageDetail(messageId, detailPane) {
+  const reqId = ++inboxDetailSeq;
+  clearNode(detailPane);
+  detailPane.appendChild(skeletonPane());
+
+  let data;
+  try {
+    data = await apiGet(`/api/inbox/${encodeURIComponent(messageId)}`);
+  } catch (err) {
+    if (reqId !== inboxDetailSeq) return;
+    clearNode(detailPane);
+    detailPane.appendChild(
+      emptyState({
+        title: 'Conversation unavailable',
+        description: err.message,
+      }),
+    );
+    return;
+  }
+
+  if (reqId !== inboxDetailSeq) return;
+  clearNode(detailPane);
+
+  const msg = data.message;
+  const sender = parseSender(msg.from);
+  const warnings = data.securityWarnings || [];
+  const isSecurity = warnings.length > 0;
+  const intel = data.intelligence;
+  const hasResult = intel.status === 'ok' || intel.status === 'needs_review';
+  const result = hasResult ? intel.result : null;
+
+  const card = el('article', { className: 'card stack' });
+
+  // Mobile back bar
+  card.appendChild(
+    el('button', {
+      type: 'button',
+      className: 'btn btn-ghost btn-xs mobile-back-btn',
+      text: '← Back to Inbox',
+      on: {
+        click: () => {
+          state.mobileDetailOpen = false;
+          if (inboxSplitEl) inboxSplitEl.classList.remove('mobile-detail-open');
+        },
+      },
+    }),
+  );
+
+  // Header & Primary CTA
+  let primaryCta;
+  if (data.draft) {
+    primaryCta = el('button', {
+      type: 'button',
+      className: 'btn btn-primary btn-sm',
+      text:
+        data.draft.status === 'pending_review'
+          ? `Review Pending Draft (v${data.draft.currentVersion})`
+          : `Open Draft (${formatDraftStatus(data.draft.status).label})`,
+      on: {
+        click: () =>
+          navigateTo('drafts', {
+            draftId: data.draft.draftId,
+            draftStatus: data.draft.status,
+          }),
+      },
+    });
+  } else if (isSecurity) {
+    primaryCta = badge('Auto-drafting blocked for safety', 'danger', 'shield');
+  } else {
+    primaryCta = el('button', {
+      type: 'button',
+      className: 'btn btn-primary btn-sm',
+      text: 'Create Draft Reply',
+      on: {
+        click: async (e) => {
+          const btn = e.currentTarget;
+          btn.disabled = true;
+          btn.textContent = 'Preparing draft…';
+          try {
+            const out = await apiPost('/api/drafts/generate', { messageId: msg.id });
+            if (out.outcome === 'created' || out.outcome === 'duplicate') {
+              showFeedback(
+                'success',
+                'Draft created locally and queued for your approval. No email was sent.',
+              );
+              navigateTo('drafts', {
+                draftId: out.bundle.draft.draftId,
+                draftStatus: out.bundle.draft.status,
+              });
+            } else if (out.outcome === 'review_required') {
+              showFeedback('warning', `Held back for human review: ${(out.reasons || []).join(' ')}`);
+              await loadMessageDetail(msg.id, detailPane);
+            } else {
+              showFeedback('error', out.error || 'Could not create draft.');
+            }
+          } catch (err) {
+            showFeedback('error', err.message);
+          } finally {
+            btn.disabled = false;
+            btn.textContent = 'Create Draft Reply';
+          }
+        },
+      },
+    });
+  }
+
+  const headerRow = el(
+    'div',
+    { className: 'card-header' },
+    el(
+      'div',
+      { className: 'stack-sm' },
+      el('h3', { className: 'card-title', text: msg.subject }),
+      el(
+        'div',
+        { className: 'row-wrap' },
+        avatar(sender.name, isSecurity),
+        el(
+          'div',
+          {},
+          el('div', { className: 'priority-row-title', text: sender.name }),
+          el('div', {
+            className: 'priority-row-meta',
+            text: `${sender.email} • Received ${formatDateTime(msg.receivedAt)}`,
+          }),
+        ),
+      ),
+    ),
+    el('div', { className: 'row-wrap' }, primaryCta),
+  );
+  card.appendChild(headerRow);
+
+  // Attachment metadata chips (never downloaded)
+  if ((msg.attachments || []).length > 0) {
+    const attRow = el('div', { className: 'row-wrap' });
+    for (const att of msg.attachments) {
+      const kb = typeof att.size === 'number' ? `${Math.max(1, Math.round(att.size / 1024))} KB` : '';
+      attRow.appendChild(
+        badge(`${att.filename}${kb ? ` (${kb})` : ''} • metadata only`, 'neutral', 'paperclip'),
+      );
+    }
+    card.appendChild(attRow);
+  }
+
+  // Crimson Security Alert if suspicious instructions detected
+  if (isSecurity) {
+    const sigList = el('ul', {});
+    for (const sig of warnings) sigList.appendChild(el('li', { text: sig }));
+    card.appendChild(
+      el(
+        'div',
+        { className: 'alert alert-error', attrs: { role: 'alert' } },
+        el(
+          'div',
+          { className: 'alert-content' },
+          el('strong', { text: 'Suspicious instructions detected — automated actions blocked' }),
+          el('span', {
+            text: 'Hazel flagged prompt-injection patterns in this message. Untrusted email text cannot override safety policies or generate automatic replies.',
+          }),
+          disclosure(`View detected safety signals (${warnings.length})`, [sigList]),
+        ),
+      ),
+    );
+  }
+
+  // Calm Hazel Summary Callout
+  const summaryBox = el('section', { className: 'summary-callout', attrs: { 'aria-label': 'Hazel recommendation' } });
+  const pillRow = el('div', { className: 'row-wrap' });
+  if (result) {
+    const prio = formatPriority(result.priority);
+    const act = formatRecommendedAction(result.suggestedNextAction);
+    const conf = formatConfidenceBand(result.confidence, intel.reviewRequired);
+    pillRow.appendChild(badge(formatCategory(result.category), 'brand'));
+    pillRow.appendChild(badge(prio.label, prio.tone));
+    pillRow.appendChild(badge(formatIntent(result.intent), 'neutral'));
+    pillRow.appendChild(badge(act.label, act.tone));
+    pillRow.appendChild(badge(conf.label, conf.tone));
+  } else {
+    pillRow.appendChild(badge('Needs human review', 'attention'));
+  }
+
+  summaryBox.appendChild(
+    el(
+      'div',
+      { className: 'row-between' },
+      el('strong', { text: 'Hazel’s take' }),
+      el('span', { className: 'priority-row-meta', text: 'Advisory only — you decide what happens next' }),
+    ),
+  );
+  summaryBox.appendChild(pillRow);
+  summaryBox.appendChild(
+    el('div', {
+      text: result ? result.summary : (intel.reviewReasons || []).join(' ') || 'Requires direct human review.',
+    }),
+  );
+
+  if (result && result.priorityReason) {
+    summaryBox.appendChild(el('div', { className: 'priority-row-meta', text: `Why: ${result.priorityReason}` }));
+  }
+
+  const missingItems = [
+    ...(result?.uncertainty?.missingContext || []),
+    ...(result?.suggestedResponse?.missingInformation || []),
+  ].filter((v, idx, arr) => v && arr.indexOf(v) === idx);
+
+  if (missingItems.length > 0) {
+    const ul = el('ul', {});
+    for (const m of missingItems) ul.appendChild(el('li', { text: m }));
+    summaryBox.appendChild(
+      el('div', { className: 'checklist-callout' }, el('strong', { text: 'Missing context to confirm' }), ul),
+    );
+  }
+  card.appendChild(summaryBox);
+
+  // Conversation Thread (chronological)
+  const threadMsgs = data.threadMessages && data.threadMessages.length > 0 ? data.threadMessages : [msg];
+  const threadSection = el('section', { className: 'stack-sm' });
+  threadSection.appendChild(
+    el(
+      'div',
+      { className: 'row-between' },
+      el('h4', {
+        className: 'card-title',
+        text: threadMsgs.length > 1 ? `Conversation thread (${threadMsgs.length} messages)` : 'Message',
+      }),
+      el('span', { className: 'priority-row-meta', text: 'Read-only simulated mailbox content' }),
+    ),
+  );
+
+  for (const tm of threadMsgs) {
+    const tmSender = parseSender(tm.from);
+    const isCurrent = tm.id === msg.id;
+    threadSection.appendChild(
+      el(
+        'div',
+        { className: 'thread-card' },
+        el(
+          'div',
+          { className: 'row-between' },
+          el(
+            'div',
+            { className: 'row-wrap' },
+            el('strong', { text: tmSender.name }),
+            el('span', { className: 'priority-row-meta', text: tmSender.email }),
+            isCurrent && threadMsgs.length > 1 ? badge('Current message', 'brand') : null,
+          ),
+          el('span', { className: 'priority-row-meta', text: formatDateTime(tm.receivedAt) }),
+        ),
+        el('div', { className: 'prose-box', text: tm.body }),
+      ),
+    );
+  }
+  card.appendChild(threadSection);
+
+  // Collapsed Technical Details (internal identifiers & policy verdict)
+  const policyInfo = formatPolicyVerdict(data.policyPreview?.verdict);
+  card.appendChild(
+    disclosure('Technical details', [
+      el(
+        'dl',
+        { className: 'meta-dl' },
+        el('dt', { text: 'Message ID' }),
+        el('dd', { className: 'mono', text: msg.id }),
+        el('dt', { text: 'Thread ID' }),
+        el('dd', { className: 'mono', text: msg.threadId }),
+        el('dt', { text: 'Content format' }),
+        el('dd', { text: `${msg.bodyFormat}${msg.bodyTruncated ? ' (truncated to safe limit)' : ''}` }),
+        el('dt', { text: 'Safety policy check' }),
+        el('dd', {}, badge(policyInfo.label, policyInfo.tone), ' ', el('span', { className: 'mono', text: `(${data.policyPreview?.verdict || 'unknown'})` })),
+        el('dt', { text: 'Policy explanation' }),
+        el('dd', { text: data.policyPreview?.reason || '—' }),
+        el('dt', { text: 'SQLite sync status' }),
+        el('dd', { text: data.processingRecord ? data.processingRecord.status : 'Not synced yet' }),
+      ),
+    ]),
+  );
+
+  detailPane.appendChild(card);
+}
+
+export async function renderInbox(container, ctx, targetMessageId = null) {
+  activeInboxCtx = ctx;
+  if (targetMessageId) {
+    state.selectedMessageId = targetMessageId;
+  }
+
+  const params = new URLSearchParams();
+  if (state.inboxFilter.q) params.set('q', state.inboxFilter.q);
+  if (state.inboxFilter.category !== 'all') params.set('category', state.inboxFilter.category);
+  if (state.inboxFilter.priority !== 'all') params.set('priority', state.inboxFilter.priority);
+
+  const data = await apiGet(`/api/inbox?${params.toString()}`);
+  const allReturned = data.items || [];
+  const items = allReturned.filter((item) => matchesQuickFilter(item, state.inboxFilter.quick));
+
+  clearNode(container);
+  const root = el('div', { className: 'stack' });
+
+  // Toolbar: Search + Quick Segmented Filter + Category & Priority Selects
+  const searchInput = el('input', {
+    id: 'inbox-search',
+    type: 'search',
+    className: 'input search-input',
+    placeholder: 'Search conversations, senders, or topics…',
+    value: state.inboxFilter.q,
+    attrs: { 'aria-label': 'Search inbox conversations' },
+  });
+
+  let searchTimer = null;
+  searchInput.addEventListener('input', () => {
+    state.inboxFilter.q = searchInput.value;
+    if (searchTimer) clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      renderInbox(container, ctx, state.selectedMessageId);
+    }, 180);
+  });
+
+  const quickTabs = [
+    { key: 'all', label: 'All' },
+    { key: 'attention', label: 'Needs Attention' },
+    { key: 'reply', label: 'Replies Suggested' },
+    { key: 'security', label: 'Security Warnings' },
+  ];
+
+  const segmented = el(
+    'div',
+    { className: 'segmented', attrs: { role: 'group', 'aria-label': 'Quick inbox filters' } },
+    ...quickTabs.map((t) =>
+      el('button', {
+        type: 'button',
+        className: `seg-btn ${state.inboxFilter.quick === t.key ? 'active' : ''}`,
+        text: t.label,
+        attrs: { 'aria-pressed': state.inboxFilter.quick === t.key ? 'true' : 'false' },
+        on: {
+          click: () => {
+            state.inboxFilter.quick = t.key;
+            renderInbox(container, ctx, state.selectedMessageId);
+          },
+        },
+      }),
+    ),
+  );
+
+  const catSelect = el(
+    'select',
+    {
+      className: 'select',
+      attrs: { 'aria-label': 'Filter by category' },
+      on: {
+        change: (e) => {
+          state.inboxFilter.category = e.target.value;
+          renderInbox(container, ctx, state.selectedMessageId);
+        },
+      },
+    },
+    ...[
+      ['all', 'All categories'],
+      ['work', 'Work'],
+      ['customer_support', 'Customer Support'],
+      ['sales', 'Sales'],
+      ['finance', 'Finance & Billing'],
+      ['personal', 'Personal'],
+      ['marketing', 'Marketing'],
+      ['notifications', 'Notifications'],
+      ['other', 'General'],
+    ].map(([val, label]) => {
+      const o = el('option', { value: val, text: label });
+      if (state.inboxFilter.category === val) o.selected = true;
+      return o;
+    }),
+  );
+
+  const prioSelect = el(
+    'select',
+    {
+      className: 'select',
+      attrs: { 'aria-label': 'Filter by priority' },
+      on: {
+        change: (e) => {
+          state.inboxFilter.priority = e.target.value;
+          renderInbox(container, ctx, state.selectedMessageId);
+        },
+      },
+    },
+    ...[
+      ['all', 'All priorities'],
+      ['critical', 'Urgent'],
+      ['high', 'High priority'],
+      ['normal', 'Normal'],
+      ['low', 'Low priority'],
+    ].map(([val, label]) => {
+      const o = el('option', { value: val, text: label });
+      if (state.inboxFilter.priority === val) o.selected = true;
+      return o;
+    }),
+  );
+
+  const toolbar = el(
+    'div',
+    { className: 'toolbar' },
+    el('div', { className: 'search-wrap' }, searchInput, el('span', { className: 'search-kbd', text: '/' })),
+    segmented,
+    catSelect,
+    prioSelect,
+    badge(`${items.length} ${items.length === 1 ? 'conversation' : 'conversations'} • Read-only`, 'neutral'),
+  );
+  root.appendChild(toolbar);
+
+  if (items.length === 0) {
+    inboxSplitEl = null;
+    inboxQueueEl = null;
+    inboxDetailEl = null;
+    root.appendChild(
+      emptyState({
+        title: 'No matching conversations',
+        description: 'Try clearing your search or switching back to all inbox conversations.',
+        actions: [
+          el('button', {
+            type: 'button',
+            className: 'btn btn-secondary btn-sm',
+            text: 'Reset filters',
+            on: {
+              click: () => {
+                state.inboxFilter = { q: '', quick: 'all', category: 'all', priority: 'all' };
+                renderInbox(container, ctx, null);
+              },
+            },
+          }),
+        ],
+      }),
+    );
+    container.appendChild(root);
+    return;
+  }
+
+  // Ensure a valid active selection
+  if (!state.selectedMessageId || !items.some((i) => i.id === state.selectedMessageId)) {
+    state.selectedMessageId = items[0].id;
+  }
+
+  const queuePanel = el('div', { className: 'queue-panel', attrs: { role: 'listbox', 'aria-label': 'Inbox messages' } });
+  const detailPane = el('div', { className: 'detail-pane' });
+  const split = el(
+    'div',
+    { className: `split-workspace ${state.mobileDetailOpen ? 'mobile-detail-open' : ''}` },
+    queuePanel,
+    detailPane,
+  );
+
+  inboxSplitEl = split;
+  inboxQueueEl = queuePanel;
+  inboxDetailEl = detailPane;
+
+  for (const item of items) {
+    const sender = parseSender(item.from);
+    const isSecurity = item.securityWarnings.length > 0;
+    const isSelected = item.id === state.selectedMessageId;
+    const prio = formatPriority(item.ai.priority);
+
+    const pillLine = el('div', { className: 'row-wrap' });
+    pillLine.appendChild(badge(formatCategory(item.ai.category), 'neutral'));
+    if (isSecurity) {
+      pillLine.appendChild(badge('Security warning', 'danger', 'shield'));
+    } else if (item.ai.priority === 'critical' || item.ai.priority === 'high') {
+      pillLine.appendChild(badge(prio.label, prio.tone));
+    }
+    if (item.draft) {
+      const ds = formatDraftStatus(item.draft.status);
+      pillLine.appendChild(badge(ds.label, ds.tone));
+    }
+
+    const rowBtn = el(
+      'button',
+      {
+        type: 'button',
+        className: `queue-item ${isSelected ? 'selected' : ''} ${isSecurity ? 'queue-item-danger' : ''}`,
+        attrs: {
+          'data-message-id': item.id,
+          'aria-current': isSelected ? 'true' : null,
+        },
+        on: {
+          click: () => {
+            state.mobileDetailOpen = true;
+            const targetHash = buildHash('inbox', item.id);
+            if (window.location.hash !== targetHash) {
+              window.location.hash = targetHash;
+            } else {
+              selectInboxMessageInPlace(item.id);
+            }
+          },
+        },
+      },
+      el(
+        'div',
+        { className: 'queue-item-top' },
+        el('span', { className: 'queue-item-sender', text: sender.name }),
+        el('span', { text: formatShortDate(item.receivedAt) }),
+      ),
+      el('div', { className: 'queue-item-subject', text: item.subject }),
+      el('div', { className: 'queue-item-preview', text: item.ai.summary || item.preview }),
+      pillLine,
+    );
+    queuePanel.appendChild(rowBtn);
+  }
+
+  root.appendChild(split);
+  container.appendChild(root);
+
+  await loadMessageDetail(state.selectedMessageId, detailPane);
+}
+
+export function stepInboxSelection(delta) {
+  if (!isInboxMounted() || !inboxQueueEl) return false;
+  const items = Array.from(inboxQueueEl.querySelectorAll('.queue-item'));
+  if (items.length === 0) return false;
+  const idx = items.findIndex((b) => b.dataset.messageId === state.selectedMessageId);
+  const nextIdx = Math.min(Math.max((idx === -1 ? 0 : idx) + delta, 0), items.length - 1);
+  const nextId = items[nextIdx]?.dataset.messageId;
+  if (nextId && nextId !== state.selectedMessageId) {
+    items[nextIdx].scrollIntoView({ block: 'nearest' });
+    window.location.hash = buildHash('inbox', nextId);
+    return true;
+  }
+  return false;
+}

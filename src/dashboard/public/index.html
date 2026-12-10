@@ -1,38 +1,41 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Hazel MailOps — Local Operations Dashboard</title>
+    <title>Hazel — AI Email Operations</title>
     <link
       rel="icon"
       type="image/svg+xml"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='sans-serif' font-size='14' font-weight='700' fill='white'%3EHM%3C/text%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%231f6e58'/%3E%3Cpath d='M9 9.5h3.4v5.2h7.2V9.5H23v13h-3.4v-4.9h-7.2v4.9H9v-13z' fill='%23ffffff'/%3E%3Ccircle cx='24.5' cy='8.5' r='3' fill='%23f5b952'/%3E%3C/svg%3E"
     />
+    <link rel="stylesheet" href="/tokens.css" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
-    <div class="safety-banner" role="status" aria-live="polite">
-      <div class="safety-banner-inner">
-        <span class="safety-dot" aria-hidden="true"></span>
-        <strong>OFFLINE MOCK MODE</strong>
-        <span class="safety-sep">•</span>
-        <span>Simulation Only</span>
-        <span class="safety-sep">•</span>
-        <span>No Real Gmail / No Email Sending</span>
-        <span class="safety-sep">•</span>
-        <span class="mono">127.0.0.1</span>
-      </div>
-    </div>
+    <a class="skip-link" href="#main-content">Skip to main content</a>
+
+    <div class="drawer-scrim hidden" id="drawer-scrim" aria-hidden="true"></div>
 
     <div class="app-shell">
       <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
-        <div class="brand">
-          <div class="brand-mark" aria-hidden="true">HM</div>
-          <div>
-            <div class="brand-title">Hazel MailOps</div>
-            <div class="brand-sub">Local Operations Console</div>
-          </div>
+        <div class="brand-row">
+          <a class="brand" href="#my-day" id="brand-home-link">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 28 28" width="28" height="28" fill="none">
+                <rect width="28" height="28" rx="8" fill="currentColor" class="brand-mark-bg" />
+                <path
+                  d="M8.5 8.5h2.9v4.4h5.2V8.5h2.9v11h-2.9v-4.2h-5.2v4.2H8.5v-11z"
+                  fill="#ffffff"
+                />
+                <circle cx="21.5" cy="7.2" r="2.6" fill="#f5b952" />
+              </svg>
+            </span>
+            <span class="brand-copy">
+              <span class="brand-title">Hazel</span>
+              <span class="brand-sub">Email Operations</span>
+            </span>
+          </a>
           <button
             type="button"
             class="icon-btn mobile-close-btn"
@@ -43,37 +46,77 @@
           </button>
         </div>
 
-        <nav class="nav-list" role="navigation">
-          <button type="button" class="nav-item" data-view="overview" aria-current="page">
-            <span>Overview</span>
-          </button>
-          <button type="button" class="nav-item" data-view="inbox">
-            <span>Inbox</span>
-            <span class="nav-pill" id="nav-badge-inbox">0</span>
-          </button>
-          <button type="button" class="nav-item" data-view="ai">
-            <span>AI Analysis</span>
-          </button>
-          <button type="button" class="nav-item" data-view="drafts">
-            <span>Draft Review</span>
-            <span class="nav-pill nav-pill-amber" id="nav-badge-pending">0</span>
-          </button>
-          <button type="button" class="nav-item" data-view="approvals">
-            <span>Approval History</span>
-          </button>
-          <button type="button" class="nav-item" data-view="audit">
-            <span>Audit Logs</span>
-          </button>
-          <button type="button" class="nav-item" data-view="settings">
-            <span>Settings &amp; Status</span>
-          </button>
+        <nav class="nav-groups" aria-label="Workspace views">
+          <div class="nav-group">
+            <div class="nav-group-label">Workspace</div>
+            <button type="button" class="nav-item" data-view="my-day" aria-current="page">
+              <span class="nav-item-main">
+                <span class="nav-icon" data-icon="sun" aria-hidden="true"></span>
+                <span>My Day</span>
+              </span>
+            </button>
+            <button type="button" class="nav-item" data-view="inbox">
+              <span class="nav-item-main">
+                <span class="nav-icon" data-icon="inbox" aria-hidden="true"></span>
+                <span>Inbox</span>
+              </span>
+              <span class="nav-pill" id="nav-badge-inbox">0</span>
+            </button>
+            <button type="button" class="nav-item" data-view="drafts">
+              <span class="nav-item-main">
+                <span class="nav-icon" data-icon="edit" aria-hidden="true"></span>
+                <span>Drafts &amp; Approvals</span>
+              </span>
+              <span class="nav-pill nav-pill-attention hidden" id="nav-badge-pending">0</span>
+            </button>
+          </div>
+
+          <div class="nav-group">
+            <div class="nav-group-label">Insights</div>
+            <button type="button" class="nav-item" data-view="intelligence">
+              <span class="nav-item-main">
+                <span class="nav-icon" data-icon="sparkles" aria-hidden="true"></span>
+                <span>Intelligence</span>
+              </span>
+            </button>
+            <button type="button" class="nav-item" data-view="activity">
+              <span class="nav-item-main">
+                <span class="nav-icon" data-icon="clock" aria-hidden="true"></span>
+                <span>Activity</span>
+              </span>
+            </button>
+          </div>
+
+          <div class="nav-group">
+            <div class="nav-group-label">System</div>
+            <button type="button" class="nav-item" data-view="security">
+              <span class="nav-item-main">
+                <span class="nav-icon" data-icon="shield" aria-hidden="true"></span>
+                <span>Security &amp; Audit</span>
+              </span>
+            </button>
+            <button type="button" class="nav-item" data-view="settings">
+              <span class="nav-item-main">
+                <span class="nav-icon" data-icon="sliders" aria-hidden="true"></span>
+                <span>Settings</span>
+              </span>
+            </button>
+          </div>
         </nav>
 
         <div class="sidebar-footer">
-          <div class="sidebar-note">
-            <strong>Human-in-the-loop boundary:</strong> AI recommends; deterministic policy gates
-            validate; humans approve exact local versions.
-          </div>
+          <button
+            type="button"
+            class="sidebar-mode-card"
+            id="sidebar-mode-btn"
+            aria-label="Inspect simulated mode and safety settings"
+          >
+            <span class="mode-dot mode-dot-simulated" id="sidebar-mode-dot" aria-hidden="true"></span>
+            <span class="sidebar-mode-text">
+              <strong id="sidebar-mode-title">Simulated Mode</strong>
+              <span id="sidebar-mode-sub">Local only • No emails sent</span>
+            </span>
+          </button>
         </div>
       </aside>
 
@@ -90,43 +133,85 @@
             >
               ☰
             </button>
-            <div>
-              <h1 class="page-title" id="page-title">Overview</h1>
+            <div class="topbar-headings">
+              <h1 class="page-title" id="page-title">My Day</h1>
               <p class="page-subtitle" id="page-subtitle">
-                Operational summary backed by local SQLite and deterministic mock providers.
+                Understand what needs your attention and keep important conversations moving.
               </p>
             </div>
           </div>
+
           <div class="topbar-actions">
-            <button type="button" class="btn btn-secondary" id="global-refresh-btn">Refresh</button>
+            <button
+              type="button"
+              class="mode-pill mode-pill-simulated"
+              id="header-mode-pill"
+              title="Inspect local simulation and provider connection details"
+            >
+              <span class="mode-dot mode-dot-simulated" aria-hidden="true"></span>
+              <span id="header-mode-label">Simulated Mode • Local Only</span>
+            </button>
+
+            <button
+              type="button"
+              class="icon-btn"
+              id="theme-toggle-btn"
+              aria-label="Switch color theme"
+              title="Switch theme (Light / Dark / System)"
+            ></button>
+
+            <button
+              type="button"
+              class="btn btn-secondary btn-sm"
+              id="global-refresh-btn"
+              title="Refresh current view"
+            >
+              Refresh
+            </button>
           </div>
         </header>
 
         <div id="global-feedback" class="feedback-region" role="status" aria-live="polite"></div>
 
         <main class="content" id="main-content" tabindex="-1">
-          <div class="loading-card">Loading local operational state…</div>
+          <div class="skeleton-stack" aria-busy="true" aria-label="Loading workspace">
+            <div class="skeleton skeleton-hero"></div>
+            <div class="skeleton-grid">
+              <div class="skeleton skeleton-card"></div>
+              <div class="skeleton skeleton-card"></div>
+              <div class="skeleton skeleton-card"></div>
+              <div class="skeleton skeleton-card"></div>
+            </div>
+          </div>
         </main>
       </div>
     </div>
 
-    <!-- Explicit Approval Confirmation Modal -->
+    <!-- Explicit Human Approval Confirmation Modal -->
     <div
       class="modal-backdrop hidden"
       id="approval-modal"
       role="dialog"
       aria-modal="true"
       aria-labelledby="approval-modal-title"
+      aria-describedby="approval-modal-desc"
     >
       <div class="modal-card">
         <div class="modal-header">
-          <h2 id="approval-modal-title">Confirm Explicit Local Draft Approval</h2>
-          <button type="button" class="icon-btn" id="modal-close-btn" aria-label="Close modal">✕</button>
+          <div>
+            <h2 id="approval-modal-title">Approve this draft reply?</h2>
+            <p class="modal-subtitle" id="approval-modal-desc">
+              Saved locally only — approving will never send an email or modify Gmail.
+            </p>
+          </div>
+          <button type="button" class="icon-btn" id="modal-close-btn" aria-label="Close confirmation dialog">
+            ✕
+          </button>
         </div>
         <div class="modal-body" id="approval-modal-body"></div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" id="modal-cancel-btn">Cancel</button>
-          <button type="button" class="btn btn-approve" id="modal-confirm-btn" disabled>
+          <button type="button" class="btn btn-primary" id="modal-confirm-btn" disabled>
             Confirm Local Approval
           </button>
         </div>

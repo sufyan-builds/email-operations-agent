@@ -46,8 +46,22 @@ const ALLOWED_AUDIT_SCOPES: ReadonlySet<string> = new Set<AuditLogScope>([
 const STATIC_ALLOWLIST: Readonly<Record<string, { file: string; contentType: string }>> = {
   '/': { file: 'index.html', contentType: 'text/html; charset=utf-8' },
   '/index.html': { file: 'index.html', contentType: 'text/html; charset=utf-8' },
+  '/tokens.css': { file: 'tokens.css', contentType: 'text/css; charset=utf-8' },
   '/styles.css': { file: 'styles.css', contentType: 'text/css; charset=utf-8' },
   '/app.js': { file: 'app.js', contentType: 'application/javascript; charset=utf-8' },
+  '/js/dom.js': { file: 'js/dom.js', contentType: 'application/javascript; charset=utf-8' },
+  '/js/api.js': { file: 'js/api.js', contentType: 'application/javascript; charset=utf-8' },
+  '/js/copy.js': { file: 'js/copy.js', contentType: 'application/javascript; charset=utf-8' },
+  '/js/theme.js': { file: 'js/theme.js', contentType: 'application/javascript; charset=utf-8' },
+  '/js/state.js': { file: 'js/state.js', contentType: 'application/javascript; charset=utf-8' },
+  '/js/components.js': { file: 'js/components.js', contentType: 'application/javascript; charset=utf-8' },
+  '/js/views/my-day.js': { file: 'js/views/my-day.js', contentType: 'application/javascript; charset=utf-8' },
+  '/js/views/inbox.js': { file: 'js/views/inbox.js', contentType: 'application/javascript; charset=utf-8' },
+  '/js/views/drafts.js': { file: 'js/views/drafts.js', contentType: 'application/javascript; charset=utf-8' },
+  '/js/views/intelligence.js': { file: 'js/views/intelligence.js', contentType: 'application/javascript; charset=utf-8' },
+  '/js/views/activity.js': { file: 'js/views/activity.js', contentType: 'application/javascript; charset=utf-8' },
+  '/js/views/security.js': { file: 'js/views/security.js', contentType: 'application/javascript; charset=utf-8' },
+  '/js/views/settings.js': { file: 'js/views/settings.js', contentType: 'application/javascript; charset=utf-8' },
 };
 
 const CSP_HEADER =
