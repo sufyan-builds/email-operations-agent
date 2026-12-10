@@ -40,6 +40,7 @@ import {
   DraftWorkflowError,
   type ApproveDraftInput,
   type DraftBundle,
+  type DraftDecisionHistoryEntry,
   type DraftDecisionRecord,
   type DraftGenerationRequest,
   type DraftQueryFilter,
@@ -1013,6 +1014,10 @@ export class EmailDraftingService {
 
   getDecisionHistory(draftId: string): DraftDecisionRecord[] {
     return this.draftStore.getDecisionHistory(draftId);
+  }
+
+  listAllDecisions(limit = 100): DraftDecisionHistoryEntry[] {
+    return this.draftStore.listAllDecisions(limit);
   }
 
   recoverIncompleteDrafts(): DraftRecoveryResult {

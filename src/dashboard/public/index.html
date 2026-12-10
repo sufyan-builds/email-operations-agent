@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Hazel MailOps — Local Operations Dashboard</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234f46e5'/%3E%3Ctext x='16' y='21' text-anchor='middle' font-family='sans-serif' font-size='14' font-weight='700' fill='white'%3EHM%3C/text%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="safety-banner" role="status" aria-live="polite">
+      <div class="safety-banner-inner">
+        <span class="safety-dot" aria-hidden="true"></span>
+        <strong>OFFLINE MOCK MODE</strong>
+        <span class="safety-sep">•</span>
+        <span>Simulation Only</span>
+        <span class="safety-sep">•</span>
+        <span>No Real Gmail / No Email Sending</span>
+        <span class="safety-sep">•</span>
+        <span class="mono">127.0.0.1</span>
+      </div>
+    </div>
+
+    <div class="app-shell">
+      <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">HM</div>
+          <div>
+            <div class="brand-title">Hazel MailOps</div>
+            <div class="brand-sub">Local Operations Console</div>
+          </div>
+          <button
+            type="button"
+            class="icon-btn mobile-close-btn"
+            id="mobile-nav-close"
+            aria-label="Close navigation menu"
+          >
+            ✕
+          </button>
+        </div>
+
+        <nav class="nav-list" role="navigation">
+          <button type="button" class="nav-item" data-view="overview" aria-current="page">
+            <span>Overview</span>
+          </button>
+          <button type="button" class="nav-item" data-view="inbox">
+            <span>Inbox</span>
+            <span class="nav-pill" id="nav-badge-inbox">0</span>
+          </button>
+          <button type="button" class="nav-item" data-view="ai">
+            <span>AI Analysis</span>
+          </button>
+          <button type="button" class="nav-item" data-view="drafts">
+            <span>Draft Review</span>
+            <span class="nav-pill nav-pill-amber" id="nav-badge-pending">0</span>
+          </button>
+          <button type="button" class="nav-item" data-view="approvals">
+            <span>Approval History</span>
+          </button>
+          <button type="button" class="nav-item" data-view="audit">
+            <span>Audit Logs</span>
+          </button>
+          <button type="button" class="nav-item" data-view="settings">
+            <span>Settings &amp; Status</span>
+          </button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="sidebar-note">
+            <strong>Human-in-the-loop boundary:</strong> AI recommends; deterministic policy gates
+            validate; humans approve exact local versions.
+          </div>
+        </div>
+      </aside>
+
+      <div class="main-column">
+        <header class="topbar">
+          <div class="topbar-left">
+            <button
+              type="button"
+              class="icon-btn mobile-menu-btn"
+              id="mobile-nav-open"
+              aria-label="Open navigation menu"
+              aria-controls="sidebar"
+              aria-expanded="false"
+            >
+              ☰
+            </button>
+            <div>
+              <h1 class="page-title" id="page-title">Overview</h1>
+              <p class="page-subtitle" id="page-subtitle">
+                Operational summary backed by local SQLite and deterministic mock providers.
+              </p>
+            </div>
+          </div>
+          <div class="topbar-actions">
+            <button type="button" class="btn btn-secondary" id="global-refresh-btn">Refresh</button>
+          </div>
+        </header>
+
+        <div id="global-feedback" class="feedback-region" role="status" aria-live="polite"></div>
+
+        <main class="content" id="main-content" tabindex="-1">
+          <div class="loading-card">Loading local operational state…</div>
+        </main>
+      </div>
+    </div>
+
+    <!-- Explicit Approval Confirmation Modal -->
+    <div
+      class="modal-backdrop hidden"
+      id="approval-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="approval-modal-title"
+    >
+      <div class="modal-card">
+        <div class="modal-header">
+          <h2 id="approval-modal-title">Confirm Explicit Local Draft Approval</h2>
+          <button type="button" class="icon-btn" id="modal-close-btn" aria-label="Close modal">✕</button>
+        </div>
+        <div class="modal-body" id="approval-modal-body"></div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-secondary" id="modal-cancel-btn">Cancel</button>
+          <button type="button" class="btn btn-approve" id="modal-confirm-btn" disabled>
+            Confirm Local Approval
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

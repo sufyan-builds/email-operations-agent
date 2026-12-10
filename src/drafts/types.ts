@@ -156,6 +156,16 @@ export interface DraftDecisionRecord {
   decidedAt: string;
 }
 
+/** Read-only enriched decision row joined with source draft metadata for Approval History views. */
+export interface DraftDecisionHistoryEntry extends DraftDecisionRecord {
+  sourceEmailId: string;
+  sourceThreadId: string | null;
+  sourceSenderRedacted: string;
+  sourceSubjectRedacted: string;
+  currentDraftStatus: DraftStatus;
+  currentVersion: number;
+}
+
 /** Full review bundle presented to a human reviewer. */
 export interface DraftBundle {
   draft: DraftRecord;

@@ -1,0 +1,507 @@
+/**
+ * Localhost-only HTTP server for the Hazel MailOps Operations Dashboard.
+ *
+ * Security invariants:
+ *  - Strictly binds ONLY to `127.0.0.1` (refuses `0.0.0.0`, `::`, or remote hosts).
+ *  - Validates `Host` header against `127.0.0.1` / `localhost` (DNS-rebinding defense).
+ *  - Enforces `Origin` / `Sec-Fetch-Site` + `X-MailOps-Request: 1` + `application/json`
+ *    on all state-changing `POST` routes (CSRF defense).
+ *  - Strict Content-Security-Policy, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+ *    `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` on API routes.
+ *  - Strict static-file allowlist + canonicalized path-traversal rejection.
+ *  - Bounded JSON request body size (64 KiB) and strict Zod v4 `.strict()` validation.
+ *  - Never exposes raw environment variables, credentials, stack traces, or send endpoints.
+ */
+import * as fs from 'node:fs';
+import * as http from 'node:http';
+import * as path from 'node:path';
+import { URL } from 'node:url';
+import type { ZodType } from 'zod';
+import { DRAFT_STATUSES, DraftWorkflowError, type DraftStatus } from '../drafts/types';
+import { GmailProviderError } from '../gmail/errors';
+import { redactSensitiveText } from '../persistence/redact';
+import { DashboardService, type DashboardServiceOptions } from './dashboard-service';
+import {
+  ApproveDraftPayloadSchema,
+  EmptyObjectPayloadSchema,
+  GenerateDraftPayloadSchema,
+  RejectDraftPayloadSchema,
+  RequestRevisionPayloadSchema,
+  type AuditLogScope,
+} from './types';
+
+export const DASHBOARD_BIND_HOST = '127.0.0.1' as const;
+export const DEFAULT_DASHBOARD_PORT = 4173;
+const MAX_JSON_BODY_BYTES = 64 * 1024;
+const ALLOWED_AUDIT_SCOPES: ReadonlySet<string> = new Set<AuditLogScope>([
+  'all',
+  'mailbox',
+  'ai',
+  'draft',
+  'approval',
+  'policy',
+  'errors',
+]);
+
+const STATIC_ALLOWLIST: Readonly<Record<string, { file: string; contentType: string }>> = {
+  '/': { file: 'index.html', contentType: 'text/html; charset=utf-8' },
+  '/index.html': { file: 'index.html', contentType: 'text/html; charset=utf-8' },
+  '/styles.css': { file: 'styles.css', contentType: 'text/css; charset=utf-8' },
+  '/app.js': { file: 'app.js', contentType: 'application/javascript; charset=utf-8' },
+};
+
+const CSP_HEADER =
+  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+  "connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
+const SAFE_ROUTE_ID_RE = /^[A-Za-z0-9._:-]{1,120}$/;
+
+export interface DashboardServerOptions extends DashboardServiceOptions {
+  /** Must strictly be `127.0.0.1` (default). Non-loopback hosts are rejected. */
+  host?: string;
+  /** Port to listen on (`0` chooses an ephemeral port). Default: `4173`. */
+  port?: number;
+  /** Optional pre-built DashboardService (caller owns lifecycle if provided). */
+  service?: DashboardService;
+  /** Optional explicit directory for static frontend files. */
+  publicDir?: string;
+}
+
+export interface RunningDashboardServer {
+  readonly host: '127.0.0.1';
+  readonly port: number;
+  readonly url: string;
+  readonly server: http.Server;
+  readonly service: DashboardService;
+  close(): Promise<void>;
+}
+
+function resolvePublicDir(explicit?: string): string {
+  if (explicit) return path.resolve(explicit);
+  const adjacent = path.resolve(__dirname, 'public');
+  if (fs.existsSync(path.join(adjacent, 'index.html'))) {
+    return adjacent;
+  }
+  const sourceFallback = path.resolve(process.cwd(), 'src', 'dashboard', 'public');
+  if (fs.existsSync(path.join(sourceFallback, 'index.html'))) {
+    return sourceFallback;
+  }
+  return adjacent;
+}
+
+export function assertLocalhostBindHost(host: string): '127.0.0.1' {
+  if (host !== DASHBOARD_BIND_HOST) {
+    throw new Error(
+      `Refused to bind dashboard to "${host}". Only loopback host "${DASHBOARD_BIND_HOST}" is permitted.`,
+    );
+  }
+  return DASHBOARD_BIND_HOST;
+}
+
+function isAllowedHostHeader(rawHost: string | undefined): boolean {
+  if (!rawHost) return false;
+  const trimmed = rawHost.trim().toLowerCase();
+  return /^(127\.0\.0\.1|localhost)(:\d{1,5})?$/.test(trimmed);
+}
+
+function isAllowedOriginHeader(rawOrigin: string | undefined): boolean {
+  if (!rawOrigin) return true;
+  const trimmed = rawOrigin.trim().toLowerCase();
+  return /^http:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?$/.test(trimmed);
+}
+
+function hasPathTraversalAttempt(rawUrl: string): boolean {
+  const pathPart = rawUrl.split('?')[0] ?? rawUrl;
+  if (pathPart.includes('\0') || pathPart.includes('\\')) return true;
+  if (pathPart.includes('..')) return true;
+  if (/%2e|%2f|%5c|%00/i.test(pathPart)) return true;
+  return false;
+}
+
+function applyCommonSecurityHeaders(res: http.ServerResponse, isApi: boolean): void {
+  res.setHeader('Content-Security-Policy', CSP_HEADER);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  if (isApi) {
+    res.setHeader('Cache-Control', 'no-store');
+  }
+}
+
+function sendJson(res: http.ServerResponse, statusCode: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  applyCommonSecurityHeaders(res, true);
+  res.statusCode = statusCode;
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  res.setHeader('Content-Length', Buffer.byteLength(payload, 'utf8'));
+  res.end(payload);
+}
+
+function sendError(res: http.ServerResponse, statusCode: number, code: string, message: string, details?: unknown): void {
+  sendJson(res, statusCode, {
+    error: {
+      code,
+      message: redactSensitiveText(message, 260),
+      ...(details !== undefined ? { details } : {}),
+    },
+  });
+}
+
+class HttpRequestError extends Error {
+  readonly statusCode: number;
+  readonly code: string;
+  readonly details?: unknown;
+
+  constructor(statusCode: number, code: string, message: string, details?: unknown) {
+    super(message);
+    this.statusCode = statusCode;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+async function readStrictJsonBody<T>(req: http.IncomingMessage, schema: ZodType<T>): Promise<T> {
+  const contentType = String(req.headers['content-type'] ?? '').toLowerCase();
+  if (!contentType.startsWith('application/json')) {
+    throw new HttpRequestError(415, 'UNSUPPORTED_MEDIA_TYPE', 'Content-Type must be application/json.');
+  }
+
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    totalBytes += buf.length;
+    if (totalBytes > MAX_JSON_BODY_BYTES) {
+      throw new HttpRequestError(413, 'PAYLOAD_TOO_LARGE', `Request payload exceeds ${MAX_JSON_BODY_BYTES} byte limit.`);
+    }
+    chunks.push(buf);
+  }
+
+  const rawText = Buffer.concat(chunks).toString('utf8').trim();
+  let parsedJson: unknown = {};
+  if (rawText.length > 0) {
+    try {
+      parsedJson = JSON.parse(rawText);
+    } catch {
+      throw new HttpRequestError(400, 'INVALID_JSON', 'Request body must be valid JSON.');
+    }
+  }
+
+  const result = schema.safeParse(parsedJson);
+  if (!result.success) {
+    const issues = result.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`);
+    throw new HttpRequestError(400, 'INVALID_PAYLOAD', 'Request payload failed strict schema validation.', issues);
+  }
+  return result.data;
+}
+
+function mapDomainError(err: unknown): { statusCode: number; code: string; message: string; details?: unknown } {
+  if (err instanceof HttpRequestError) {
+    return { statusCode: err.statusCode, code: err.code, message: err.message, details: err.details };
+  }
+  if (err instanceof DraftWorkflowError) {
+    const statusByCode: Record<DraftWorkflowError['code'], number> = {
+      DRAFT_NOT_FOUND: 404,
+      VERSION_NOT_FOUND: 404,
+      DUPLICATE_DRAFT: 409,
+      INVALID_TRANSITION: 409,
+      STALE_VERSION: 409,
+      CONTENT_HASH_MISMATCH: 409,
+      CONCURRENT_MODIFICATION: 409,
+      VALIDATION_FAILED: 400,
+      INVALID_ACTOR: 400,
+      SECURITY_BLOCKED: 422,
+      PERSISTENCE_ERROR: 500,
+    };
+    return { statusCode: statusByCode[err.code] ?? 400, code: err.code, message: err.message };
+  }
+  if (err instanceof GmailProviderError) {
+    const status = err.code === 'MESSAGE_NOT_FOUND' ? 404 : err.code === 'AUTH_ERROR' ? 401 : 502;
+    return { statusCode: status, code: err.code, message: err.message };
+  }
+  return {
+    statusCode: 500,
+    code: 'INTERNAL_ERROR',
+    message: err instanceof Error ? redactSensitiveText(err.message, 200) : 'Unexpected local server error.',
+  };
+}
+
+function decodeSafePathSegment(raw: string): string {
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    throw new HttpRequestError(400, 'INVALID_PATH', 'Malformed URL path encoding.');
+  }
+  if (!SAFE_ROUTE_ID_RE.test(decoded)) {
+    throw new HttpRequestError(400, 'INVALID_IDENTIFIER', 'Invalid identifier format in URL path.');
+  }
+  return decoded;
+}
+
+export async function startDashboardServer(opts: DashboardServerOptions = {}): Promise<RunningDashboardServer> {
+  const bindHost = assertLocalhostBindHost(opts.host ?? DASHBOARD_BIND_HOST);
+  const requestedPort =
+    typeof opts.port === 'number' && Number.isInteger(opts.port) && opts.port >= 0 && opts.port <= 65535
+      ? opts.port
+      : DEFAULT_DASHBOARD_PORT;
+
+  const publicDir = resolvePublicDir(opts.publicDir);
+  const ownsService = !opts.service;
+  const service = opts.service ?? new DashboardService(opts);
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const rawUrl = req.url ?? '/';
+      const method = (req.method ?? 'GET').toUpperCase();
+
+      // 1. Host header validation (DNS-rebinding defense)
+      if (!isAllowedHostHeader(req.headers.host)) {
+        return sendError(res, 403, 'FORBIDDEN_HOST', 'Requests are accepted only via localhost / 127.0.0.1.');
+      }
+
+      // 2. Reject path traversal attempts early before routing
+      if (hasPathTraversalAttempt(rawUrl)) {
+        return sendError(res, 400, 'INVALID_PATH', 'Path traversal or disallowed path encoding is forbidden.');
+      }
+
+      const url = new URL(rawUrl, `http://${bindHost}`);
+      const pathname = url.pathname;
+
+      // 3. Method enforcement & CSRF protection on state-changing requests
+      if (method !== 'GET' && method !== 'POST' && method !== 'HEAD') {
+        return sendError(res, 405, 'METHOD_NOT_ALLOWED', `HTTP method "${method}" is not allowed.`);
+      }
+
+      if (method === 'POST') {
+        if (!pathname.startsWith('/api/')) {
+          return sendError(res, 405, 'METHOD_NOT_ALLOWED', 'POST is permitted only on /api/* endpoints.');
+        }
+        if (String(req.headers['sec-fetch-site'] ?? '').toLowerCase() === 'cross-site') {
+          return sendError(res, 403, 'CSRF_BLOCKED', 'Cross-site requests are blocked.');
+        }
+        if (!isAllowedOriginHeader(req.headers.origin)) {
+          return sendError(res, 403, 'CSRF_BLOCKED', 'Cross-origin requests are blocked.');
+        }
+        if (req.headers['x-mailops-request'] !== '1') {
+          return sendError(
+            res,
+            403,
+            'CSRF_HEADER_REQUIRED',
+            'State-changing requests require the X-MailOps-Request: 1 header.',
+          );
+        }
+      }
+
+      // 4. API routes
+      if (pathname.startsWith('/api/')) {
+        if (method === 'GET' && pathname === '/api/overview') {
+          return sendJson(res, 200, await service.getOverview());
+        }
+
+        if (method === 'GET' && pathname === '/api/inbox') {
+          const items = await service.listInbox({
+            q: url.searchParams.get('q') ?? undefined,
+            category: url.searchParams.get('category') ?? undefined,
+            priority: url.searchParams.get('priority') ?? undefined,
+          });
+          return sendJson(res, 200, { items, total: items.length });
+        }
+
+        const inboxMatch = /^\/api\/inbox\/([^/]+)$/.exec(pathname);
+        if (method === 'GET' && inboxMatch) {
+          const messageId = decodeSafePathSegment(inboxMatch[1]);
+          return sendJson(res, 200, await service.getInboxMessage(messageId));
+        }
+
+        if (method === 'POST' && pathname === '/api/inbox/sync') {
+          await readStrictJsonBody(req, EmptyObjectPayloadSchema);
+          const syncResult = await service.syncMockInbox();
+          return sendJson(res, 200, { syncResult });
+        }
+
+        if (method === 'GET' && pathname === '/api/ai-analyses') {
+          const reviewOnly = url.searchParams.get('reviewOnly') === 'true';
+          const items = await service.listAiAnalyses({
+            category: url.searchParams.get('category') ?? undefined,
+            priority: url.searchParams.get('priority') ?? undefined,
+            reviewOnly,
+          });
+          return sendJson(res, 200, { items, total: items.length });
+        }
+
+        if (method === 'GET' && pathname === '/api/drafts') {
+          const rawStatus = url.searchParams.get('status')?.trim();
+          let statusFilter: DraftStatus | undefined;
+          if (rawStatus && rawStatus !== 'all') {
+            if (!(DRAFT_STATUSES as readonly string[]).includes(rawStatus)) {
+              throw new HttpRequestError(400, 'INVALID_STATUS', `Unsupported draft status "${rawStatus}".`);
+            }
+            statusFilter = rawStatus as DraftStatus;
+          }
+          const items = service.listDrafts(statusFilter);
+          return sendJson(res, 200, { items, total: items.length });
+        }
+
+        if (method === 'POST' && pathname === '/api/drafts/generate') {
+          const payload = await readStrictJsonBody(req, GenerateDraftPayloadSchema);
+          const outcome = await service.generateDraftForMessage(payload.messageId);
+          const status = outcome.outcome === 'created' ? 201 : outcome.outcome === 'failed' ? 502 : 200;
+          return sendJson(res, status, outcome);
+        }
+
+        if (method === 'POST' && pathname === '/api/drafts/generate-inbox') {
+          await readStrictJsonBody(req, EmptyObjectPayloadSchema);
+          const summary = await service.generateDraftsForMockInbox();
+          return sendJson(res, 200, summary);
+        }
+
+        const draftDetailMatch = /^\/api\/drafts\/([^/]+)$/.exec(pathname);
+        if (method === 'GET' && draftDetailMatch) {
+          const draftId = decodeSafePathSegment(draftDetailMatch[1]);
+          return sendJson(res, 200, await service.getDraftDetail(draftId));
+        }
+
+        const draftApproveMatch = /^\/api\/drafts\/([^/]+)\/approve$/.exec(pathname);
+        if (method === 'POST' && draftApproveMatch) {
+          const draftId = decodeSafePathSegment(draftApproveMatch[1]);
+          const payload = await readStrictJsonBody(req, ApproveDraftPayloadSchema);
+          const result = service.approveDraft(draftId, payload);
+          return sendJson(res, 200, {
+            ...result,
+            localOnlyNotice:
+              'Draft approved locally in SQLite only. No email was sent and no Gmail draft was created.',
+          });
+        }
+
+        const draftRejectMatch = /^\/api\/drafts\/([^/]+)\/reject$/.exec(pathname);
+        if (method === 'POST' && draftRejectMatch) {
+          const draftId = decodeSafePathSegment(draftRejectMatch[1]);
+          const payload = await readStrictJsonBody(req, RejectDraftPayloadSchema);
+          return sendJson(res, 200, service.rejectDraft(draftId, payload));
+        }
+
+        const draftReviseMatch = /^\/api\/drafts\/([^/]+)\/revise$/.exec(pathname);
+        if (method === 'POST' && draftReviseMatch) {
+          const draftId = decodeSafePathSegment(draftReviseMatch[1]);
+          const payload = await readStrictJsonBody(req, RequestRevisionPayloadSchema);
+          return sendJson(res, 200, await service.requestAndOptionallyGenerateRevision(draftId, payload));
+        }
+
+        const draftGenRevMatch = /^\/api\/drafts\/([^/]+)\/generate-revision$/.exec(pathname);
+        if (method === 'POST' && draftGenRevMatch) {
+          const draftId = decodeSafePathSegment(draftGenRevMatch[1]);
+          await readStrictJsonBody(req, EmptyObjectPayloadSchema);
+          const outcome = await service.generateRevisionForDraft(draftId);
+          return sendJson(res, outcome.outcome === 'created' ? 201 : 200, outcome);
+        }
+
+        if (method === 'GET' && pathname === '/api/approvals') {
+          const limitParam = Number(url.searchParams.get('limit') ?? '150');
+          const items = service.listApprovalHistory(Number.isFinite(limitParam) ? limitParam : 150);
+          return sendJson(res, 200, { items, total: items.length });
+        }
+
+        if (method === 'GET' && pathname === '/api/audit-logs') {
+          const rawScope = (url.searchParams.get('scope') ?? 'all').trim().toLowerCase();
+          if (!ALLOWED_AUDIT_SCOPES.has(rawScope)) {
+            throw new HttpRequestError(400, 'INVALID_SCOPE', `Unsupported audit scope "${rawScope}".`);
+          }
+          const limitParam = Number(url.searchParams.get('limit') ?? '150');
+          const items = service.listAuditLogs({
+            scope: rawScope as AuditLogScope,
+            eventType: url.searchParams.get('eventType') ?? undefined,
+            limit: Number.isFinite(limitParam) ? limitParam : 150,
+          });
+          return sendJson(res, 200, { items, total: items.length });
+        }
+
+        if (method === 'GET' && pathname === '/api/settings') {
+          return sendJson(res, 200, await service.getSettings());
+        }
+
+        return sendError(res, 404, 'NOT_FOUND', `Unknown API route "${pathname}".`);
+      }
+
+      // 5. Strict allowlisted static asset serving (prevent path traversal & arbitrary file reads)
+      if (pathname === '/favicon.ico') {
+        applyCommonSecurityHeaders(res, false);
+        res.statusCode = 204;
+        res.end();
+        return;
+      }
+
+      const asset = STATIC_ALLOWLIST[pathname];
+      if (!asset) {
+        return sendError(res, 404, 'NOT_FOUND', 'Resource not found.');
+      }
+
+      const resolvedFile = path.resolve(publicDir, asset.file);
+      const canonicalPrefix = publicDir.endsWith(path.sep) ? publicDir : publicDir + path.sep;
+      if (!resolvedFile.startsWith(canonicalPrefix)) {
+        return sendError(res, 403, 'FORBIDDEN_PATH', 'Resolved asset path escapes static directory.');
+      }
+
+      const content = fs.readFileSync(resolvedFile);
+      applyCommonSecurityHeaders(res, false);
+      res.statusCode = 200;
+      res.setHeader('Content-Type', asset.contentType);
+      res.setHeader('Content-Length', content.length);
+      if (method === 'HEAD') {
+        res.end();
+      } else {
+        res.end(content);
+      }
+    } catch (err) {
+      const mapped = mapDomainError(err);
+      if (!res.headersSent) {
+        sendError(res, mapped.statusCode, mapped.code, mapped.message, mapped.details);
+      } else {
+        res.end();
+      }
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    const onError = (err: Error) => {
+      server.off('listening', onListening);
+      reject(err);
+    };
+    const onListening = () => {
+      server.off('error', onError);
+      resolve();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(requestedPort, bindHost);
+  });
+
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') {
+    server.close();
+    throw new Error('Failed to determine bound TCP address for dashboard server.');
+  }
+  if (addr.address !== DASHBOARD_BIND_HOST) {
+    server.close();
+    throw new Error(`Dashboard server bound to unexpected address "${addr.address}".`);
+  }
+
+  const boundPort = addr.port;
+  return {
+    host: DASHBOARD_BIND_HOST,
+    port: boundPort,
+    url: `http://${DASHBOARD_BIND_HOST}:${boundPort}`,
+    server,
+    service,
+    close: async () => {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+      });
+      if (ownsService) {
+        service.close();
+      }
+    },
+  };
+}

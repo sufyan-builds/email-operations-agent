@@ -29,11 +29,12 @@ This project demonstrates a secure operational pattern:
 - **Prompt Injection Mitigation:** Raw email text is never passed into the agent's prompt, and an independent **heuristic** scanner flags known injection patterns. This is best-effort detection, **not a complete security boundary**.
 - **HazelJS Agent OS Integration:** Utilizes `@Agent`, `@Tool({ requiresApproval })`, `AgentRuntime`, a custom `LLMProvider`, and HazelJS runtime approval events.
 - **HazelJS Autonomous Application Runtime (AAR) Demo:** Includes a side-by-side demonstration using `@Autonomous`, `@Observe`, `@Capability`, `AutonomousRuntime`, `mode: 'approval-required'`, `simulation: true` hard safety barrier, and inspectable run history/timelines (`npm run demo:autonomous`).
+- **Local Operations Dashboard (`127.0.0.1` Only, Offline Mock):** Zero-dependency localhost web console (`npm run dashboard`) built on Node.js `node:http` and safe DOM UI reusing the existing SQLite store, mock Gmail service, mock AI service, and `EmailDraftingService` across Overview, Inbox, AI Analysis, Draft Review (with explicit confirmation modal & SHA-256 hash binding), Approval History, Audit Logs, and Local Settings & Status. **Offline mock & simulation-only; no real Gmail, OAuth, LLM API, or email sending.**
 - **Human-Approved Local Email Drafting & Revision Workflow (Offline Mock):** Context-aware `EmailDraftingService` with strict Zod + security validation, explicit lifecycle state machine (`generated`, `pending_review`, `approved`, `rejected`, `revision_requested`, `superseded`, `expired`), immutable approved versions enforced at both application and SQLite trigger layers, exact SHA-256 `(versionNumber, contentHash)` approval binding, optimistic concurrency, interactive CLI review (`npm start` → `d`), and offline demo (`npm run demo:drafts`). **Drafts remain strictly local SQLite records — there is no email-sending or Gmail draft-creation path.**
 - **Read-Only Gmail Integration Architecture (Offline Mock):** Strictly read-only `GmailMailboxProvider` abstraction, deterministic `MockGmailProvider`, HTML/base64url/attachment-metadata normalizer, loop-safe pagination, bounded transient-error retries, unconfigured least-privilege OAuth interfaces, and full AI + SQLite pipeline integration (`npm run demo:gmail`). **Real Gmail connectivity has not yet been implemented or tested.**
 - **Provider-Independent AI Email Intelligence (Offline Mock):** Vendor-neutral `EmailIntelligenceProvider` abstraction with deterministic `MockEmailIntelligenceProvider`, strict Zod v4 structured output validation, configurable confidence/review thresholds, and full SQLite AI audit tracking (`npm run demo:ai`). **Real external LLM integration has not yet been implemented or tested.**
 - **Durable Local Persistence, Idempotency & Audit Trail:** Persists email-processing records, local draft versions/decisions, and an append-only audit log in local SQLite via Node.js's built-in `node:sqlite` (zero extra dependencies), enforces database-level uniqueness per idempotency key, recovers interrupted runs and stranded drafts on startup, and redacts sensitive data before storage.
-- **Comprehensive Automated Testing:** 239 automated unit and end-to-end integration tests (10 files) covering all critical safety, persistence, idempotency, recovery, audit, AI intelligence, read-only Gmail architecture, and human-approved drafting scenarios.
+- **Comprehensive Automated Testing:** 247 automated unit, security, and end-to-end integration tests (11 files) covering all critical safety, persistence, idempotency, recovery, audit, AI intelligence, read-only Gmail architecture, human-approved drafting, and localhost dashboard security scenarios.
 
 ---
 
@@ -71,6 +72,7 @@ flowchart TD
 | **AI Intelligence Layer** | [`src/ai/types.ts`](src/ai/types.ts), [`src/ai/schema.ts`](src/ai/schema.ts), [`src/ai/mock-provider.ts`](src/ai/mock-provider.ts), [`src/ai/intelligence-service.ts`](src/ai/intelligence-service.ts), [`src/ai/demo-ai.ts`](src/ai/demo-ai.ts) | Provider-independent `EmailIntelligenceProvider` interface, strict Zod validation, deterministic offline mock provider, confidence/review handling, and AI demo |
 | **Gmail Architecture (Read-Only)** | [`src/gmail/types.ts`](src/gmail/types.ts), [`src/gmail/errors.ts`](src/gmail/errors.ts), [`src/gmail/oauth.ts`](src/gmail/oauth.ts), [`src/gmail/normalizer.ts`](src/gmail/normalizer.ts), [`src/gmail/fixtures.ts`](src/gmail/fixtures.ts), [`src/gmail/mock-provider.ts`](src/gmail/mock-provider.ts), [`src/gmail/mailbox-service.ts`](src/gmail/mailbox-service.ts), [`src/gmail/demo-gmail.ts`](src/gmail/demo-gmail.ts) | Read-only `GmailMailboxProvider` interface, unconfigured future OAuth contract, strict Zod normalizer, deterministic mock provider, paginated sync with bounded retries, and offline Gmail demo |
 | **Human-Approved Drafting** | [`src/drafts/types.ts`](src/drafts/types.ts), [`src/drafts/lifecycle.ts`](src/drafts/lifecycle.ts), [`src/drafts/validation.ts`](src/drafts/validation.ts), [`src/drafts/sqlite-draft-store.ts`](src/drafts/sqlite-draft-store.ts), [`src/drafts/draft-service.ts`](src/drafts/draft-service.ts), [`src/drafts/demo-drafts.ts`](src/drafts/demo-drafts.ts) | Context-aware local draft generation, strict Zod + security validation, explicit lifecycle state machine, SQLite versioning & immutable approvals, revision workflow, HazelJS policy bridge, and offline drafts demo |
+| **Local Dashboard** | [`src/dashboard/types.ts`](src/dashboard/types.ts), [`src/dashboard/dashboard-service.ts`](src/dashboard/dashboard-service.ts), [`src/dashboard/server.ts`](src/dashboard/server.ts), [`src/dashboard/cli.ts`](src/dashboard/cli.ts), [`src/dashboard/public/`](src/dashboard/public/index.html) | Localhost-only (`127.0.0.1`) HTTP server, strict Zod API validation, CSP/CSRF/path-traversal security controls, and zero-dependency responsive dashboard UI reusing existing backend services |
 | **Persistence & Audit** | [`src/persistence/types.ts`](src/persistence/types.ts), [`src/persistence/redact.ts`](src/persistence/redact.ts), [`src/persistence/sqlite-store.ts`](src/persistence/sqlite-store.ts) | Built-in `node:sqlite` durable execution records, atomic `UNIQUE(idempotency_key)` deduplication, crash recovery, append-only audit log, and redaction |
 | **Autonomous Runtime (AAR)** | [`src/autonomous/email-autonomous.ts`](src/autonomous/email-autonomous.ts), [`src/autonomous/demo-autonomous.ts`](src/autonomous/demo-autonomous.ts) | Governed `@Autonomous` service with `@Observe`, `@Capability`, `AutonomousRuntime` (`simulation: true`), and run timelines |
 | **CLI & Formatting** | [`src/index.ts`](src/index.ts), [`src/ui/format.ts`](src/ui/format.ts) | Interactive menu (with history, audit log, and explicit retry), demo modes, and sanitized console reporting |
@@ -256,6 +258,51 @@ When real Gmail draft creation is considered during final live integration after
 
 ---
 
+## Local Operations Dashboard (Offline Mock, `127.0.0.1` Only)
+
+> **Status & Safety Notice:** The local dashboard operates **100% offline in mock/simulation mode**. It binds strictly to loopback (`127.0.0.1`), never connects to real Gmail, Google OAuth, or external LLM APIs, and provides **no email-sending or Gmail write endpoints**. All counts and activity reflect actual local SQLite data and deterministic mock fixtures (never hardcoded demo statistics).
+
+### Technology Choices & Architecture
+
+- **Zero additional npm dependencies:** Uses Node.js's built-in `node:http` server ([`src/dashboard/server.ts`](src/dashboard/server.ts)), existing `zod@4.6.7` schemas ([`src/dashboard/types.ts`](src/dashboard/types.ts)), and a zero-dependency semantic HTML/CSS/ES module frontend ([`src/dashboard/public/`](src/dashboard/public/index.html)) using system fonts (zero CDN or external network calls).
+- **Single backend & single database:** [`DashboardService`](src/dashboard/dashboard-service.ts) is a thin facade directly reusing `SqliteMailOpsStore`, `EmailOperationsPipeline` (with a deferred non-approving approval provider so mock sync never auto-approves replies), `GmailMailboxService` + `MockGmailProvider`, `EmailIntelligenceService` + `MockEmailIntelligenceProvider`, and `EmailDraftingService`. No second database or duplicated approval logic exists.
+
+### Starting & Stopping the Local Dashboard
+
+```bash
+# Start on http://127.0.0.1:4173 using default local SQLite (.data/mailops.sqlite)
+npm run dashboard
+
+# Optional custom port or in-memory database
+npm run dashboard -- --port 4173 --db :memory:
+```
+
+Open `http://127.0.0.1:4173` in a local browser. Press **`Ctrl+C`** in the terminal to stop the server and close SQLite cleanly. The existing interactive CLI (`npm start`) and all demo commands continue to work unchanged alongside the dashboard.
+
+### Available Pages
+
+1. **Overview:** Live local KPI counts (total mock emails, emails processed, pending draft reviews, approved drafts, rejected drafts, failed/flagged counts), provider/simulation posture badges, quick actions to sync the mock inbox or generate eligible local drafts, and recent sanitized SQLite activity.
+2. **Inbox (Read-Only Mock Gmail):** Search and filter by AI category and priority, inspect normalized message bodies, attachment metadata, thread context, security warnings, AI recommendation previews, deterministic policy verdicts, and generate local drafts.
+3. **AI Analysis:** Structured table of category, priority, intent, summary, recommended next action, confidence meter, missing context, security warnings, and review-required badges — with a clear banner stating AI results are advisory only.
+4. **Draft Review:** Split-pane human-in-the-loop workspace showing side-by-side **Source Email + Thread Context** vs. **Proposed Draft Response**, validation status, security warnings, exact version number and SHA-256 content hash, explicit reviewer identifier input, **Approve** confirmation modal (requiring an explicit exact-version confirmation checkbox before enabling submission), **Reject** with optional reason, **Request Revision** with explicit instructions + immediate `v(n+1)` generation, full **Version History**, and **Decision History**.
+5. **Approval History:** Read-only immutable ledger of all human approval, rejection, and revision decisions across drafts (editing/deleting historical decisions is disabled in both UI and API).
+6. **Audit Logs:** Chronological SQLite audit viewer filterable by operational scope (`all`, `draft`, `approval`, `ai`, `mailbox`, `policy`, `errors`) displaying sanitized metadata only (never raw bodies or secrets).
+7. **Local Settings & Status:** Read-only system status showing mock Gmail/AI modes, unconfigured read-only OAuth state, safe relative database location, Node.js and app versions, `127.0.0.1` binding, and explicit confirmation that real integrations are not connected.
+
+### Localhost Security Boundaries
+
+- **Loopback-only binding:** Hard-enforced `127.0.0.1` binding (`assertLocalhostBindHost` throws and refuses `0.0.0.0`, `::`, or any remote interface).
+- **DNS-rebinding & CSRF defenses:** Rejects non-localhost `Host` headers (`403 FORBIDDEN_HOST`); requires `Content-Type: application/json`, `X-MailOps-Request: 1`, and same-origin `Origin` / non-cross-site `Sec-Fetch-Site` on all state-changing `POST` endpoints.
+- **XSS & static-file protections:** Serves strict `Content-Security-Policy` (`default-src 'self'; script-src 'self'; style-src 'self'; frame-ancestors 'none'`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`. The frontend contains **zero `innerHTML`** usage (all untrusted email/draft text is inserted exclusively via `textContent`). Static asset serving uses an explicit allowlist plus canonical path-traversal blocking (`..`, `%2e`, `%2f`, `\`, null bytes).
+- **Authoritative server-side revalidation:** All `POST` bodies are capped at 64 KiB and validated with Zod v4 `.strict()`. Approvals independently revalidate human actor, `confirmedExactVersion: true`, lifecycle state, `lock_version`, validation/security checks, and SHA-256 content hash through `EmailDraftingService` — rejecting stale versions or tampered hashes with `409`. Environment variables and credentials are never exposed.
+
+### Testing the Dashboard
+
+- **Automated HTTP & Security Suite:** `npm test` executes [`tests/dashboard.test.ts`](tests/dashboard.test.ts) covering overview metrics, inbox filtering, AI analysis, full draft generation/approval/rejection/revision/stale-version workflows, audit logs, localhost-only binding, DNS-rebinding/CSRF/XSS/path-traversal defenses, and secret/send-endpoint exclusion.
+- **Browser Verification:** End-to-end Chromium verification (via Playwright) exercised navigation across all 7 views, empty and populated states, inbox sync, draft generation, explicit approval confirmation modal, rejection with reason, controlled revision (`v1` → `v2` preserving `v1`), immutable approval history, audit logs, read-only settings, and responsive mobile layout (`390×844`) with zero console errors or CSP violations.
+
+---
+
 ## Technology Stack
 
 - **Runtime:** Node.js (`^22.13.0 || ^24.0.0 || >=26.0.0`, required by locked `vitest@5.0.5` and unflagged `node:sqlite`; verified on `v26.13.1`)
@@ -295,13 +342,14 @@ npm ci
 | Command | Purpose |
 |---|---|
 | `npm start` | Launch the **interactive CLI** menu with human-in-the-loop approvals, offline mock AI intelligence, local draft review workflow (`d`), durable SQLite history, audit viewer, and explicit retry |
+| `npm run dashboard` | Launch the **Local Operations Dashboard** on `http://127.0.0.1:4173` (offline mock Gmail & AI, local SQLite, human draft review UI, simulation-only; press `Ctrl+C` to stop) |
 | `npm run demo` | Run all 8 sample emails in non-interactive demo mode (static provider answers **APPROVE** automatically; no human review) |
 | `npm run demo:reject` | Run all 8 sample emails in non-interactive demo mode (static provider answers **REJECT** automatically; no human review) |
 | `npm run demo:ai` | Run all Phase 3 **AI Email Intelligence** mock scenarios (normal work, urgent complaint, meeting, marketing, injection, ambiguous, malformed output, and timeout) offline with SQLite audit output |
 | `npm run demo:gmail` | Run the Phase 4 **Read-Only Gmail Architecture** offline demo (multi-page mock inbox sync, normalization, AI + policy processing, duplicate skipping, error/retry handling, and SQLite audit history) |
 | `npm run demo:drafts` | Run the Phase 5 **Human-Approved Local Email Drafting** offline demo (mock Gmail → AI → draft generation, validation, approval, rejection, controlled revision/versioning, duplicate protection, HazelJS bridge, and SQLite audit history — zero emails sent) |
 | `npm run demo:autonomous` | Run the **HazelJS Autonomous Application Runtime (AAR)** demo (approval, rejection, policy-gate block, and run history/timeline) |
-| `npm test` | Execute the automated test suite (239 tests across 10 files) |
+| `npm test` | Execute the automated test suite (247 tests across 11 files) |
 | `npm run typecheck` | Perform strict TypeScript type checking (`tsc --noEmit`) |
 | `npm run build` | Compile the TypeScript project to JavaScript in the `dist/` folder |
 
@@ -450,6 +498,7 @@ The automated test suite (`npm test`) verifies all challenge requirements:
 | **+** | Provider-independent AI Email Intelligence: deterministic mock scenarios, strict Zod output validation, timeout/failure handling, configurable confidence & review tiers, prompt-injection & compromised-provider isolation, redaction, and SQLite AI audit events | [`tests/ai-intelligence.test.ts`](tests/ai-intelligence.test.ts) |
 | **+** | Read-only Gmail architecture: `MockGmailProvider`, multi-page pagination & loop detection, HTML/base64url/attachment normalization, bounded transient retries vs. non-retryable auth/permission errors, unconfigured least-privilege OAuth contract, Gmail→AI→SQLite idempotency, redaction, and legacy DB migration | [`tests/gmail-integration.test.ts`](tests/gmail-integration.test.ts) |
 | **+** | Human-approved local drafting: context-aware generation, strict Zod + unsupported-claim/recipient/secret/injection validation, lifecycle state machine, immutable approved versions (SQLite triggers), SHA-256 content-hash binding, optimistic concurrency, revisions & versioning, restart recovery, legacy DB migration, atomic audit rollback, and HazelJS `ActionExecutor` policy bridge | [`tests/draft-workflow.test.ts`](tests/draft-workflow.test.ts) |
+| **+** | Local Operations Dashboard: live SQLite overview counts, read-only inbox & AI analysis APIs, full draft generation/approval/rejection/revision/stale-version APIs, read-only approval history & scoped audit logs, strict `127.0.0.1`-only binding, DNS-rebinding/CSRF/XSS/path-traversal security controls, and zero env/secret/send-endpoint exposure | [`tests/dashboard.test.ts`](tests/dashboard.test.ts) |
 
 ---
 
@@ -487,6 +536,7 @@ The automated test suite (`npm test`) verifies all challenge requirements:
 - **Local Single-Node Persistence:** Durable execution records and audit logs for `EmailOperationsPipeline` are persisted locally in SQLite (`.data/mailops.sqlite`). In-flight approval prompts (`ActionExecutor` authorization ledger) and the standalone AAR demo (`MemoryAutonomousRunStore`) remain in-memory, and local SQLite is not a distributed or cryptographically tamper-proof audit store.
 - **No Live Gmail Connection or Incremental History Sync Yet:** Phase 4 verifies the read-only Gmail architecture offline via `MockGmailProvider` and `UnconfiguredGmailOAuthAdapter`. Real Gmail API connectivity, live OAuth token management, and Gmail `historyId` incremental sync have not yet been implemented or tested; all operations remain read-only and simulation-only.
 - **Local Persisted Drafts Only (No Gmail Draft Sync or Email Sending):** Phase 5 drafts are generated by the offline mock provider and stored locally in SQLite (`drafts`, `draft_versions`, `draft_decisions`). Approved drafts remain locally persisted approved drafts — no Gmail draft is created and no email is ever sent. Unsupported-claim detection uses deterministic heuristics as a safety net alongside mandatory human review, not a substitute for human judgment.
+- **Localhost-Only Single-Operator Dashboard:** Phase 6 runs strictly on `127.0.0.1` for local development and demonstration without multi-user accounts, authentication, remote hosting, or live external integrations. Do not expose the local dashboard behind a public reverse proxy.
 
 ---
 

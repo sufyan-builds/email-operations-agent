@@ -1,0 +1,168 @@
+/**
+ * Strict Zod request schemas and sanitized response contracts for the
+ * Phase 6 Local Operations Dashboard (127.0.0.1 only, offline mock mode).
+ */
+import { z } from 'zod';
+import type { EmailIntelligenceOutcome } from '../ai/types';
+import type {
+  DraftBundle,
+  DraftDecisionHistoryEntry,
+  DraftRecord,
+  DraftStatus,
+} from '../drafts/types';
+import type { GmailAuthStatus } from '../gmail/oauth';
+import type { GmailMailboxMetadata, GmailSyncStatus, NormalizedGmailMessage } from '../gmail/types';
+import type { AuditEvent, ProcessingRecord } from '../persistence/types';
+import type { PolicyDecision } from '../types';
+
+const SAFE_ID_RE = /^[A-Za-z0-9._:-]{1,120}$/;
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/i;
+
+export const GenerateDraftPayloadSchema = z
+  .object({
+    messageId: z.string().trim().regex(SAFE_ID_RE, 'Invalid messageId format.'),
+  })
+  .strict();
+
+export const ApproveDraftPayloadSchema = z
+  .object({
+    versionNumber: z.number().int().min(1).max(10_000),
+    expectedContentHash: z.string().trim().regex(SHA256_HEX_RE, 'expectedContentHash must be a valid SHA-256 hex digest.'),
+    actor: z.string().trim().min(2).max(80),
+    confirmedExactVersion: z.literal(true),
+    expectedLockVersion: z.number().int().min(1).max(100_000).optional(),
+  })
+  .strict();
+
+export const RejectDraftPayloadSchema = z
+  .object({
+    versionNumber: z.number().int().min(1).max(10_000),
+    actor: z.string().trim().min(2).max(80),
+    reason: z.string().trim().max(400).optional(),
+    expectedLockVersion: z.number().int().min(1).max(100_000).optional(),
+  })
+  .strict();
+
+export const RequestRevisionPayloadSchema = z
+  .object({
+    versionNumber: z.number().int().min(1).max(10_000),
+    actor: z.string().trim().min(2).max(80),
+    instructions: z.string().trim().min(3).max(400),
+    expectedLockVersion: z.number().int().min(1).max(100_000).optional(),
+    generateNow: z.boolean().optional(),
+  })
+  .strict();
+
+export const EmptyObjectPayloadSchema = z.object({}).strict();
+
+export type AuditLogScope = 'all' | 'mailbox' | 'ai' | 'draft' | 'approval' | 'policy' | 'errors';
+
+export interface DashboardOverviewResponse {
+  mode: {
+    gmailProvider: string;
+    gmailMode: 'mock';
+    gmailReadOnly: true;
+    aiProvider: string;
+    aiMode: 'mock';
+    simulationMode: true;
+    emailSendingEnabled: false;
+    realIntegrationsConnected: false;
+  };
+  counts: {
+    totalMockEmails: number;
+    emailsProcessed: number;
+    pendingDraftReviews: number;
+    approvedDrafts: number;
+    rejectedDrafts: number;
+    revisionRequestedDrafts: number;
+    failedOrFlaggedMessages: number;
+    securityFlaggedInboxEmails: number;
+    totalAuditEvents: number;
+  };
+  mailbox: GmailMailboxMetadata;
+  syncStatus: GmailSyncStatus;
+  recentActivity: AuditEvent[];
+}
+
+export interface DashboardInboxItem {
+  id: string;
+  threadId: string;
+  from: string;
+  to: string[];
+  subject: string;
+  receivedAt: string | null;
+  preview: string;
+  labels: string[];
+  isUnread: boolean;
+  attachmentCount: number;
+  bodyFormat: NormalizedGmailMessage['bodyFormat'];
+  ai: {
+    status: EmailIntelligenceOutcome['status'];
+    category: string;
+    priority: string;
+    intent: string;
+    summary: string;
+    suggestedNextAction: string;
+    confidence: number | null;
+    reviewRequired: boolean;
+    reviewReasons: string[];
+  };
+  securityWarnings: string[];
+  processingStatus: ProcessingRecord['status'] | null;
+  draft: {
+    draftId: string;
+    status: DraftStatus;
+    currentVersion: number;
+    approvedVersion: number | null;
+  } | null;
+}
+
+export interface DashboardMessageDetailResponse {
+  message: NormalizedGmailMessage;
+  threadMessages: NormalizedGmailMessage[];
+  intelligence: EmailIntelligenceOutcome;
+  advisoryNotice: string;
+  securityWarnings: string[];
+  policyPreview: PolicyDecision;
+  processingRecord: ProcessingRecord | null;
+  draft: DraftRecord | null;
+}
+
+export interface DashboardAiAnalysisItem {
+  messageId: string;
+  threadId: string;
+  from: string;
+  subject: string;
+  receivedAt: string | null;
+  outcome: EmailIntelligenceOutcome;
+  securityWarnings: string[];
+  advisoryNotice: string;
+  draftStatus: DraftStatus | null;
+  draftId: string | null;
+}
+
+export interface DashboardDraftDetailResponse {
+  bundle: DraftBundle;
+  sourceEmail: NormalizedGmailMessage | null;
+  threadContext: NormalizedGmailMessage[];
+  intelligence: EmailIntelligenceOutcome | null;
+  localOnlyNotice: string;
+}
+
+export interface DashboardSettingsResponse {
+  appName: string;
+  appVersion: string;
+  nodeVersion: string;
+  bindHost: '127.0.0.1';
+  gmailProviderName: string;
+  gmailProviderMode: 'mock';
+  gmailReadOnly: true;
+  aiProviderName: string;
+  aiProviderMode: 'mock';
+  simulationMode: true;
+  emailSendingEnabled: false;
+  realIntegrationsConnected: false;
+  databaseLocationDisplay: string;
+  oauthStatus: GmailAuthStatus;
+  statusNotice: string;
+}

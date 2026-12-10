@@ -16,6 +16,7 @@ import { assertValidDraftTransition } from './lifecycle';
 import {
   DraftWorkflowError,
   type DraftBundle,
+  type DraftDecisionHistoryEntry,
   type DraftDecisionRecord,
   type DraftDecisionType,
   type DraftQueryFilter,
@@ -766,5 +767,36 @@ export class SqliteDraftStore {
       .prepare('SELECT * FROM draft_decisions WHERE draft_id = ? ORDER BY id ASC')
       .all(draftId);
     return rows.map(rowToDecision);
+  }
+
+  /** Read-only global decision history across all drafts, newest first (no edit/delete API). */
+  listAllDecisions(limit = 100): DraftDecisionHistoryEntry[] {
+    this.mailOpsStore.getDatabaseConnection();
+    const bounded =
+      typeof limit === 'number' && Number.isFinite(limit) && limit > 0
+        ? Math.min(Math.floor(limit), 500)
+        : 100;
+    const rows = this.db
+      .prepare(
+        `SELECT dd.*, d.source_email_id, d.source_thread_id, d.source_sender_redacted,
+                d.source_subject_redacted, d.status AS current_draft_status, d.current_version
+           FROM draft_decisions dd
+           JOIN drafts d ON d.draft_id = dd.draft_id
+          ORDER BY dd.id DESC
+          LIMIT ?`,
+      )
+      .all(bounded);
+    return rows.map((row) => ({
+      ...rowToDecision(row),
+      sourceEmailId: String(row.source_email_id),
+      sourceThreadId:
+        row.source_thread_id === null || row.source_thread_id === undefined
+          ? null
+          : String(row.source_thread_id),
+      sourceSenderRedacted: String(row.source_sender_redacted),
+      sourceSubjectRedacted: String(row.source_subject_redacted),
+      currentDraftStatus: String(row.current_draft_status) as DraftStatus,
+      currentVersion: Number(row.current_version),
+    }));
   }
 }
